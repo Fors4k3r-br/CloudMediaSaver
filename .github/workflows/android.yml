@@ -6,7 +6,7 @@ on:
       formato:
         description: "O que gerar nesta execução?"
         type: choice
-        default: "Ambos — APK (instalação direta) + AAB (Google Play Store)"
+        default: "APK — Somente arquivo instalável (.apk) para testes/Releases"
         options:
           - "Ambos — APK (instalação direta) + AAB (Google Play Store)"
           - "APK — Somente arquivo instalável (.apk) para testes/Releases"
