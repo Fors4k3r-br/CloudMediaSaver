@@ -1,8 +1,16 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.13';
-export const APP_BUILD = 17;
+export const APP_VERSION = '0.4.14';
+export const APP_BUILD = 18;
 
 export const CHANGELOG = [
+  {
+    version: '0.4.14',
+    build: 18,
+    date: '2026-12-30',
+    changes: [
+      'Novo layout com abas deslizantes, cards de pastas com ativação e sincronização individual e histórico por execução.'
+    ]
+  },
   {
     version: '0.4.13',
     build: 17,

@@ -1,7 +1,6 @@
 import { APP_VERSION, APP_BUILD } from '../changelog.js';
 import { registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
-import { Browser } from '@capacitor/browser';
 import { compressPhoto } from './compress.js';
 import { video, source } from './video.js';
 import { DedupStore } from './dedupStore.js';
@@ -16,34 +15,62 @@ const button = (text, onclick) => el('button', { type: 'button', textContent: te
 const card = (...children) => el('div', { className: 'card' }, ...children);
 const folders = new FolderManager();
 const CLIENT_ID = import.meta.env.VITE_ID_DO_APLICATIVO_MICROSOFT || '';
-const log = text => $('log').prepend(el('li', { textContent: text }));
+let current = null; // execução em andamento
+const log = text => { $('log').prepend(el('li', { textContent: text })); current?.notes.push(text); };
 const mb = n => `${(n / 1e6).toFixed(1)} MB`;
 const gb = n => `${(n / 1e9).toFixed(1)} GB`;
 const UPLOAD_DELETE = 'upload-delete';
 let cancelled = false, total;
 
-const HISTORY = 'cloudMediaSaver_history_v1';
+const HISTORY = 'cloudMediaSaver_runs_v1';
 const history = () => JSON.parse(localStorage.getItem(HISTORY)) || [];
-function remember(entry) {
-  try { localStorage.setItem(HISTORY, JSON.stringify([entry, ...history()].slice(0, 500))); }
-  catch { /* histórico é opcional: não interrompe a sincronização */ }
+function persist() {
+  if (!current) return;
+  try {
+    const others = history().filter(r => r.start !== current.start);
+    localStorage.setItem(HISTORY, JSON.stringify([current, ...others].slice(0, 50)));
+  } catch { /* o histórico não interrompe a sincronização */ }
+}
+const when = t => t ? new Date(t).toLocaleString('pt-BR') : '—';
+
+function renderHistory() {
+  const runs = history();
+  $('history').replaceChildren(...(runs.length ? runs.map(r => card(
+    el('p', { textContent: `Início: ${when(r.start)}` }),
+    el('p', { textContent: `Fim: ${r.end ? when(r.end) : current?.start === r.start ? 'em andamento' : 'interrompida'}` }),
+    el('p', { textContent: r.summary || `${r.files.length} enviados` }),
+    button('Detalhes', () => details(r))))
+    : [el('p', { textContent: 'Nenhuma sincronização registrada.' })]));
 }
 
-function renderSent() {
-  const items = history();
-  $('sent').replaceChildren(...(items.length ? items.map(e => card(
-    el('strong', { textContent: e.name }),
-    el('p', { textContent: `${e.date} · ${e.account}` }),
-    el('p', { textContent: `${mb(e.before)} → ${mb(e.after)}` }),
-    ...(e.url ? [button('Abrir no OneDrive', () => Browser.open({ url: e.url }))] : [])))
-    : [el('p', { textContent: 'Nenhum envio registrado.' })]));
+function details(r) {
+  $('files').replaceChildren(
+    ...r.files.map(f => el('li', {}, el('strong', { textContent: f.name }),
+      el('p', { textContent: `Original ${mb(f.before)} · enviado ${mb(f.after)}` }))),
+    ...r.notes.map(n => el('li', { textContent: n })));
+  if (!$('files').children.length) $('files').append(el('li', { textContent: 'Nenhum arquivo enviado.' }));
+  $('detail').showModal();
 }
+$('detail-close').onclick = () => $('detail').close();
 
+const TABS = ['history', 'folders', 'accounts'];
+let active = 'folders';
 function show(tab) {
-  for (const name of ['folders', 'accounts', 'sent']) $(`tab-${name}`).hidden = name !== tab;
-  ({ folders: renderFolders, accounts: renderAccounts, sent: renderSent })[tab]();
+  active = tab;
+  for (const name of TABS) $(`tab-${name}`).hidden = name !== tab;
+  for (const b of document.querySelectorAll('nav button')) b.classList.toggle('on', b.dataset.tab === tab);
+  $('add').hidden = tab !== 'folders';
+  ({ history: renderHistory, folders: renderFolders, accounts: renderAccounts })[tab]();
 }
 for (const b of document.querySelectorAll('nav button')) b.onclick = () => show(b.dataset.tab);
+// Deslizar para os lados troca de aba.
+let touch;
+$('main').addEventListener('touchstart', e => { touch = e.touches[0]; }, { passive: true });
+$('main').addEventListener('touchend', e => {
+  const dx = e.changedTouches[0].clientX - touch.clientX, dy = e.changedTouches[0].clientY - touch.clientY;
+  const next = TABS[TABS.indexOf(active) + (dx < 0 ? 1 : -1)];
+  if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy) && next) show(next);
+}, { passive: true });
 $('version').textContent = `v${APP_VERSION} (build ${APP_BUILD})`;
 
 function renderAccounts() {
@@ -60,12 +87,25 @@ function renderAccounts() {
   }));
 }
 
+function localPath(pair) {
+  const [volume, path] = decodeURIComponent(pair.uri.split('/tree/')[1] || '').split(':');
+  if (path === undefined) return pair.localName;
+  return `${volume === 'primary' ? '[Armazenamento interno]' : '[Cartão SD]'}/${path}`;
+}
+
 function renderFolders() {
-  $('folders').replaceChildren(...folders.folders.map(pair => card(
-    el('strong', { textContent: pair.name }),
-    el('p', { textContent: `${pair.localName} → /${pair.remote}` }),
-    el('p', { textContent: `${listAccounts().find(a => a.id === pair.accountId)?.email || 'sem conta'} · ${pair.method === UPLOAD_DELETE ? 'Enviar e excluir' : 'Envio apenas'}` }),
-    button('Configurar', () => edit(pair)))));
+  $('folders').replaceChildren(...folders.folders.map(pair => {
+    const toggle = el('input', { type: 'checkbox', className: 'switch', checked: pair.enabled !== false, ariaLabel: 'Ativar sincronização' });
+    toggle.onchange = () => folders.save({ ...pair, enabled: toggle.checked });
+    const now = button('⟳ Sincronizar', () => run([folders.folders.find(f => f.id === pair.id)]));
+    now.disabled = Boolean(current);
+    const box = card(el('h3', { textContent: pair.name }),
+      el('p', { textContent: `☁ /${pair.remote}` }), el('p', { textContent: `📱 ${localPath(pair)}` }),
+      el('div', { className: 'row' }, el('span', { textContent: pair.method === UPLOAD_DELETE ? 'Enviar e excluir' : 'Envio apenas' }), toggle),
+      now);
+    box.onclick = e => { if (!e.target.closest('button, input')) edit(pair); };
+    return box;
+  }));
 }
 
 let draft;
@@ -78,7 +118,7 @@ function edit(pair) {
   $('local').textContent = draft.localName || 'Escolher pasta do celular';
   $('editor').showModal();
 }
-$('add').onclick = () => edit({ id: crypto.randomUUID(), name: '', remote: '', filter: '', method: 'upload',
+$('add').onclick = () => edit({ id: crypto.randomUUID(), name: '', remote: '', filter: '', method: 'upload', enabled: true,
   includeSubdirectories: false, skipHidden: true, saver: true });
 $('local').onclick = async () => {
   try {
@@ -150,9 +190,8 @@ async function syncFile(pair, info, dedup) {
     const item = await drive.uploadFile(pair.accountId, blob, path, info.lastModified);
     dedup.markSaved(key, item.id);
     total.sent++;
-    remember({ name: info.name, date: new Date().toLocaleString('pt-BR'), before: info.size, after: blob.size,
-      account: listAccounts().find(a => a.id === pair.accountId)?.email, url: item.webUrl });
-    log(`${info.relativePath}: ${mb(info.size)} → ${mb(blob.size)}`);
+    current.files.push({ name: info.relativePath, before: info.size, after: blob.size });
+    persist();
     // Só apaga o que acabou de ser enviado e cujo tamanho o OneDrive confirmou.
     if (pair.method === UPLOAD_DELETE) {
       if (item.size === blob.size && (await saf.deleteUri({ uri: info.uri })).ok) total.deleted++;
@@ -163,9 +202,17 @@ async function syncFile(pair, info, dedup) {
   }
 }
 
-$('sync').onclick = async () => {
-  if (!folders.folders.length) return log('Adicione um par de pastas.');
+$('sync').onclick = () => run(folders.folders.filter(f => f.enabled !== false));
+
+async function run(pairs) {
+  if (current) return;
+  if (!pairs.length) return log('Adicione ou ative um par de pastas.');
+  current = { start: Date.now(), end: null, summary: '', files: [], notes: [] };
+  $('log').replaceChildren();
   $('sync').disabled = true;
+  $('cancel').hidden = false;
+  persist();
+  show(active);
   cancelled = false;
   total = { sent: 0, skipped: 0, errors: 0, deleted: 0 };
   try {
@@ -176,7 +223,7 @@ $('sync').onclick = async () => {
     return;
   }
     await setKeepScreenOn(true);
-    for (const pair of folders.folders) {
+    for (const pair of pairs) {
       const dedup = new DedupStore({ providerId: `onedrive:${pair.accountId}:${pair.remote}` });
       try {
         const { files } = await saf.listFiles({ treeUri: pair.uri, recursive: pair.includeSubdirectories });
@@ -189,11 +236,17 @@ $('sync').onclick = async () => {
         if (!cancelled) updateAccount(pair.accountId, { lastSync: new Date().toLocaleString('pt-BR') });
       } catch (error) { total.errors++; log(`${pair.name}: ${error.message}`); }
     }
-    log(`${cancelled ? 'Cancelado' : 'Concluído'}: ${total.sent} enviados, ${total.skipped} já no OneDrive, ${total.deleted} apagados do celular, ${total.errors} erros.`);
+    current.summary = `${cancelled ? 'Cancelado' : 'Concluído'}: ${total.sent} enviados, ${total.skipped} já no OneDrive, ${total.deleted} apagados do celular, ${total.errors} erros.`;
+    log(current.summary);
   } finally {
     await setKeepScreenOn(false);
     $('progress').textContent = '';
     $('sync').disabled = false;
+    $('cancel').hidden = true;
+    current.end = Date.now();
+    persist();
+    current = null;
+    show(active);
   }
-};
+}
 show('folders');
