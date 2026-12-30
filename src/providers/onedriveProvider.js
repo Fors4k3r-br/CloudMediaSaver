@@ -40,6 +40,26 @@ async function refresh() {
   return true;
 }
 
+const DRIVE = 'https://graph.microsoft.com/v1.0/me/drive';
+const encode = path => path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+const graph = (url, body) => fetch(url, { method: 'POST',
+  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+async function failure(action, res) {
+  const { error } = await res.json().catch(() => ({}));
+  return new Error(`${action} (${res.status}) ${error?.code || ''}: ${error?.message || 'sem detalhes'}`);
+}
+
+/** Cria uma a uma as pastas do caminho; 409 significa que já existe. */
+async function createFolders(segments) {
+  for (let i = 0; i < segments.length; i++) {
+    const parent = i ? `root:/${encode(segments.slice(0, i).join('/'))}:` : 'root';
+    const res = await graph(`${DRIVE}/${parent}/children`,
+      { name: segments[i], folder: {}, '@microsoft.graph.conflictBehavior': 'fail' });
+    if (!res.ok && res.status !== 409) throw await failure('Não foi possível criar a pasta no OneDrive', res);
+  }
+}
+
 export const onedriveProvider = {
   id: 'onedrive',
   name: 'OneDrive',
@@ -80,13 +100,13 @@ export const onedriveProvider = {
     if (!blob.size) throw new Error('Arquivo vazio');
     const item = { '@microsoft.graph.conflictBehavior': 'rename' };
     if (lastModified) item.fileSystemInfo = { lastModifiedDateTime: new Date(lastModified).toISOString() };
-    const encoded = path.split('/').map(encodeURIComponent).join('/');
-    const start = await fetch(`https://graph.microsoft.com/v1.0/me/drive/root:/CloudMediaSaver/${encoded}:/createUploadSession`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ item })
-    });
-    if (!start.ok) throw new Error(`OneDrive recusou o envio (${start.status})`);
+    const url = `${DRIVE}/root:/CloudMediaSaver/${encode(path)}:/createUploadSession`;
+    let start = await graph(url, { item });
+    if (start.status === 404) {
+      await createFolders(['CloudMediaSaver', ...path.split('/').filter(Boolean).slice(0, -1)]);
+      start = await graph(url, { item });
+    }
+    if (!start.ok) throw await failure('OneDrive recusou o envio', start);
     const { uploadUrl } = await start.json();
     for (let at = 0; at < blob.size; at += CHUNK) {
       const end = Math.min(at + CHUNK, blob.size);

@@ -1,8 +1,16 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.7';
-export const APP_BUILD = 11;
+export const APP_VERSION = '0.4.8';
+export const APP_BUILD = 12;
 
 export const CHANGELOG = [
+  {
+    version: '0.4.8',
+    build: 12,
+    date: '2026-12-30',
+    changes: [
+      'Cria as pastas no OneDrive quando o envio retorna 404 e mostra o motivo de cada recusa.'
+    ]
+  },
   {
     version: '0.4.7',
     build: 11,
