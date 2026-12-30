@@ -1,8 +1,16 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.10';
-export const APP_BUILD = 14;
+export const APP_VERSION = '0.4.11';
+export const APP_BUILD = 15;
 
 export const CHANGELOG = [
+  {
+    version: '0.4.11',
+    build: 15,
+    date: '2026-12-30',
+    changes: [
+      'Abas Pastas e Contas, várias contas OneDrive, configuração por par de pastas, envio com exclusão e resumo da sincronização.'
+    ]
+  },
   {
     version: '0.4.10',
     build: 14,

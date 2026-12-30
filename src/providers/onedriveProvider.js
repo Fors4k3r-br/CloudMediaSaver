@@ -3,8 +3,6 @@ import { Browser } from '@capacitor/browser';
 
 const AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0';
 const CHUNK = 320 * 1024 * 16; // múltiplo de 320 KiB, exigido pelo Graph
-let token = '', expires = 0;
-
 // HTTP nativo: o login por código não aceita chamadas com CORS.
 async function post(path, data) {
   const res = await CapacitorHttp.post({ url: `${AUTH}/${path}`,
@@ -13,36 +11,40 @@ async function post(path, data) {
   return typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
 }
 
-const REFRESH = 'cloudMediaSaver_msRefresh_v1';
 const PENDING = 'cloudMediaSaver_msPending_v2';
+const ACCOUNTS = 'cloudMediaSaver_accounts_v1';
+const tokens = new Map();
 const REDIRECT = 'cloudmediasaver://auth';
-const SCOPE = 'Files.ReadWrite offline_access';
+const SCOPE = 'Files.ReadWrite User.Read offline_access';
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 
-function keep(res, clientId) {
-  token = res.access_token;
-  expires = Date.now() + (res.expires_in - 60) * 1000;
-  if (res.refresh_token) localStorage.setItem(REFRESH, JSON.stringify({ clientId, value: res.refresh_token }));
-  localStorage.removeItem(PENDING);
+export const listAccounts = () => JSON.parse(localStorage.getItem(ACCOUNTS)) || [];
+export function updateAccount(id, changes) {
+  const all = listAccounts(), old = all.find(a => a.id === id);
+  localStorage.setItem(ACCOUNTS, JSON.stringify([...all.filter(a => a.id !== id), { ...old, id, ...changes }]));
+}
+export function removeAccount(id) {
+  tokens.delete(id);
+  localStorage.setItem(ACCOUNTS, JSON.stringify(listAccounts().filter(a => a.id !== id)));
 }
 
-async function refresh() {
-  const saved = JSON.parse(localStorage.getItem(REFRESH));
-  if (!saved) return false;
-  const res = await post('token', { client_id: saved.clientId, refresh_token: saved.value,
+async function access(id) {
+  const cached = tokens.get(id);
+  if (cached && Date.now() < cached.expires) return cached.value;
+  const account = listAccounts().find(a => a.id === id);
+  if (!account) throw new Error('Escolha uma conta para esta pasta');
+  const res = await post('token', { client_id: account.clientId, refresh_token: account.refresh,
     grant_type: 'refresh_token', scope: SCOPE });
-  if (!res.access_token) {
-    if (res.error === 'invalid_grant') localStorage.removeItem(REFRESH);
-    throw new Error('Entre novamente na Microsoft');
-  }
-  keep(res, saved.clientId);
-  return true;
+  if (!res.access_token) throw new Error(`Reconecte a conta ${account.email}`);
+  tokens.set(id, { value: res.access_token, expires: Date.now() + (res.expires_in - 60) * 1000 });
+  if (res.refresh_token) updateAccount(id, { refresh: res.refresh_token });
+  return res.access_token;
 }
 
 const DRIVE = 'https://graph.microsoft.com/v1.0/me/drive';
 const encode = path => path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
-const graph = (url, body) => fetch(url, { method: 'POST',
+const graph = (token, url, body) => fetch(url, { method: 'POST',
   headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 async function failure(action, res) {
@@ -51,10 +53,10 @@ async function failure(action, res) {
 }
 
 /** Cria uma a uma as pastas do caminho; 409 significa que já existe. */
-async function createFolders(segments) {
+async function createFolders(token, segments) {
   for (let i = 0; i < segments.length; i++) {
     const parent = i ? `root:/${encode(segments.slice(0, i).join('/'))}:` : 'root';
-    const res = await graph(`${DRIVE}/${parent}/children`,
+    const res = await graph(token, `${DRIVE}/${parent}/children`,
       { name: segments[i], folder: {}, '@microsoft.graph.conflictBehavior': 'fail' });
     if (!res.ok && res.status !== 409) throw await failure('Não foi possível criar a pasta no OneDrive', res);
   }
@@ -62,9 +64,6 @@ async function createFolders(segments) {
 
 export const onedriveProvider = {
   id: 'onedrive',
-  name: 'OneDrive',
-  enabled: true,
-  isAuthenticated: () => Boolean(token) && Date.now() < expires,
 
   /** Abre a página da Microsoft; o retorno chega por cloudmediasaver://auth. */
   async authenticate(clientId) {
@@ -88,18 +87,25 @@ export const onedriveProvider = {
     const res = await post('token', { client_id: pending.clientId, grant_type: 'authorization_code',
       code: params.get('code'), redirect_uri: REDIRECT, code_verifier: pending.verifier, scope: SCOPE });
     if (!res.access_token) throw new Error(res.error_description || 'Falha no login');
-    keep(res, pending.clientId);
+    const headers = { Authorization: `Bearer ${res.access_token}` };
+    const me = await (await fetch('https://graph.microsoft.com/v1.0/me', { headers })).json();
+    if (!me.id) throw new Error('Não foi possível identificar a conta');
+    updateAccount(me.id, { clientId: pending.clientId, refresh: res.refresh_token,
+      name: me.displayName, email: me.mail || me.userPrincipalName });
+    tokens.delete(me.id);
     return true;
   },
 
-  /** Reconecta com a sessão salva. */
-  async resume() { return refresh(); },
+  async quota(account) {
+    const res = await fetch(`${DRIVE}?$select=quota`, { headers: { Authorization: `Bearer ${await access(account)}` } });
+    if (!res.ok) throw await failure('Não foi possível consultar o espaço', res);
+    return (await res.json()).quota;
+  },
 
-  /** Id do arquivo já presente no mesmo caminho e com a mesma data, ou null. */
-  async findUploaded(path, lastModified) {
-    if (!this.isAuthenticated() && !(await refresh())) throw new Error('Entre novamente na Microsoft');
-    const res = await fetch(`${DRIVE}/root:/CloudMediaSaver/${encode(path)}?$select=id,fileSystemInfo`,
-      { headers: { Authorization: `Bearer ${token}` } });
+  /** Item no mesmo caminho e com a mesma data, ou null. */
+  async findUploaded(account, path, lastModified) {
+    const res = await fetch(`${DRIVE}/root:/${encode(path)}?$select=id,fileSystemInfo`,
+      { headers: { Authorization: `Bearer ${await access(account)}` } });
     if (res.status === 404) return null;
     if (!res.ok) throw await failure('Não foi possível consultar o OneDrive', res);
     const item = await res.json();
@@ -107,16 +113,17 @@ export const onedriveProvider = {
     return lastModified && Math.abs(remote - lastModified) < 2000 ? item.id : null;
   },
 
-  async uploadFile(blob, path, lastModified) {
-    if (!this.isAuthenticated() && !(await refresh())) throw new Error('Entre novamente na Microsoft');
+  /** Retorna o item criado ({ id, size }). */
+  async uploadFile(account, blob, path, lastModified) {
     if (!blob.size) throw new Error('Arquivo vazio');
+    const token = await access(account);
     const item = { '@microsoft.graph.conflictBehavior': 'rename' };
     if (lastModified) item.fileSystemInfo = { lastModifiedDateTime: new Date(lastModified).toISOString() };
-    const url = `${DRIVE}/root:/CloudMediaSaver/${encode(path)}:/createUploadSession`;
-    let start = await graph(url, { item });
+    const url = `${DRIVE}/root:/${encode(path)}:/createUploadSession`;
+    let start = await graph(token, url, { item });
     if (start.status === 404) {
-      await createFolders(['CloudMediaSaver', ...path.split('/').filter(Boolean).slice(0, -1)]);
-      start = await graph(url, { item });
+      await createFolders(token, path.split('/').filter(Boolean).slice(0, -1));
+      start = await graph(token, url, { item });
     }
     if (!start.ok) throw await failure('OneDrive recusou o envio', start);
     const { uploadUrl } = await start.json();
@@ -125,7 +132,7 @@ export const onedriveProvider = {
       const res = await fetch(uploadUrl, { method: 'PUT',
         headers: { 'Content-Range': `bytes ${at}-${end - 1}/${blob.size}` }, body: await blob.slice(at, end) });
       if (!res.ok) throw new Error(`Envio interrompido (${res.status})`);
-      if (end === blob.size) return (await res.json()).id;
+      if (end === blob.size) return res.json();
     }
   }
 };

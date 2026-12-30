@@ -1,9 +1,20 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>CloudMediaSaver</title><link rel="icon" href="./favicon.ico">
-<style>:root{color-scheme:light dark}body{font-family:system-ui;margin:auto;max-width:30rem;padding:2rem 1rem}label{display:block;margin:1rem 0}input:not([type=checkbox]),button{width:100%;padding:.7rem;box-sizing:border-box}img{width:96px;display:block;margin:auto}h1{text-align:center}</style></head>
-<body><img src="./logo.png" alt=""><h1>CloudMediaSaver</h1><p id="version" style="text-align:center"></p>
-<button id="login">Entrar na Microsoft</button><p id="status"></p><ul id="folders"></ul><button id="add">Adicionar pasta</button>
-<label><input id="saver" type="checkbox" checked> Economia de espaço (fotos até 16 MP, vídeos até 1080p)</label>
-<button id="sync">Sincronizar agora</button><p id="progress"></p><button id="cancel">Cancelar</button><ul id="log"></ul>
+<style>:root{color-scheme:light dark}body{font-family:system-ui;margin:auto;max-width:32rem;padding:max(1rem,env(safe-area-inset-top)) 1rem 5rem}
+header{display:flex;gap:.6rem;align-items:center}header img{width:40px}.card{border:1px solid #8886;border-radius:12px;padding:1rem;margin:.8rem 0;overflow-wrap:anywhere}
+button,select,input:not([type=checkbox]){font:inherit;padding:.7rem;border-radius:8px;border:1px solid #8888}button{margin:.3rem .3rem 0 0}
+label{display:block;margin:.8rem 0}label>select,label>input:not([type=checkbox]){width:100%;box-sizing:border-box}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:Canvas;padding:.4rem .4rem max(.4rem,env(safe-area-inset-bottom))}nav button{flex:1}
+dialog{width:90%;border-radius:12px}li{overflow-wrap:anywhere}</style></head>
+<body><header><img src="./logo.png" alt=""><strong>CloudMediaSaver</strong><small id="version"></small></header>
+<section id="tab-folders"><div id="folders"></div><button id="add">Adicionar par de pastas</button><button id="sync">Sincronizar agora</button><button id="cancel">Cancelar</button><p id="progress"></p><ul id="log"></ul></section>
+<section id="tab-accounts" hidden><div id="accounts"></div><button id="login">Adicionar conta OneDrive</button></section>
+<nav><button data-tab="folders">Pastas</button><button data-tab="accounts">Contas</button></nav>
+<dialog id="editor"><h3>Par de pastas</h3><label>Nome<input id="name"></label><label>Conta<select id="account"></select></label>
+<label>Pasta no celular<br><button type="button" id="local"></button></label><label>Pasta no OneDrive<input id="remote"></label>
+<label>Método<select id="method"><option value="upload">Envio apenas</option><option value="upload-delete">Enviar e excluir do celular</option></select></label>
+<label><input id="includeSubdirectories" type="checkbox"> Incluir subpastas</label><label><input id="skipHidden" type="checkbox"> Ignorar arquivos ocultos</label>
+<label>Filtro por nome (ex.: *.jpg, VID_*)<input id="filter"></label><label><input id="saver" type="checkbox"> Economia de espaço (16 MP / 1080p)</label>
+<button id="save">Salvar</button><button id="close">Fechar</button><button id="delete">Remover</button></dialog>
 <script type="module" src="./src/app.js"></script></body></html>

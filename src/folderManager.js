@@ -1,23 +1,26 @@
-const KEY = 'cloudMediaSaver_folderConfig_v1';
+const KEY = 'cloudMediaSaver_folderPairs_v2';
 
 export class FolderManager {
   constructor({ storage = globalThis.localStorage } = {}) {
     this.storage = storage;
-    try { this.folders = JSON.parse(storage.getItem(KEY))?.folders ?? []; }
+    try { this.folders = JSON.parse(storage.getItem(KEY)) || []; }
     catch { this.folders = []; }
   }
-  #save() { this.storage.setItem(KEY, JSON.stringify({ folders: this.folders })); }
-  add({ uri, name }) {
-    if (this.folders.some(f => f.uri === uri)) return;
-    this.folders.push({ uri, name, includeSubdirectories: false });
-    this.#save();
+  save(pair) {
+    const i = this.folders.findIndex(f => f.id === pair.id);
+    if (i < 0) this.folders.push(pair); else this.folders[i] = pair;
+    this.storage.setItem(KEY, JSON.stringify(this.folders));
   }
-  remove(uri) { this.folders = this.folders.filter(f => f.uri !== uri); this.#save(); }
-  setIncludeSubdirectories(uri, enabled) {
-    const folder = this.folders.find(f => f.uri === uri);
-    if (folder) { folder.includeSubdirectories = enabled === true; this.#save(); }
+  remove(id) {
+    this.folders = this.folders.filter(f => f.id !== id);
+    this.storage.setItem(KEY, JSON.stringify(this.folders));
   }
-  shouldProcessEntry(folder, relativePath) {
-    return Boolean(relativePath) && (folder.includeSubdirectories || !relativePath.includes('/'));
+  shouldProcessEntry(pair, path) {
+    const parts = String(path || '').split('/');
+    if (!path || (!pair.includeSubdirectories && parts.length > 1)) return false;
+    if (pair.skipHidden && parts.some(p => p.startsWith('.'))) return false;
+    const patterns = (pair.filter || '').split(',').map(p => p.trim()).filter(Boolean);
+    return !patterns.length || patterns.some(p => new RegExp('^' + p.split('*')
+      .map(x => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i').test(parts.at(-1)));
   }
 }
