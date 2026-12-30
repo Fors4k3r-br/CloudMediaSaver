@@ -42,6 +42,10 @@ export class DedupStore {
     return this.#index;
   }
 
+  remoteId(entry) {
+    return this.#load()[this.keyFor(entry)]?.remoteId ?? null;
+  }
+
   has(entry) {
     return Object.hasOwn(this.#load(), this.keyFor(entry));
   }

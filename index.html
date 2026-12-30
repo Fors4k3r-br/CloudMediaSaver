@@ -10,7 +10,8 @@ dialog{width:90%;border-radius:12px}li{overflow-wrap:anywhere}</style></head>
 <body><header><img src="./logo.png" alt=""><strong>CloudMediaSaver</strong><small id="version"></small></header>
 <section id="tab-folders"><div id="folders"></div><button id="add">Adicionar par de pastas</button><button id="sync">Sincronizar agora</button><button id="cancel">Cancelar</button><p id="progress"></p><ul id="log"></ul></section>
 <section id="tab-accounts" hidden><div id="accounts"></div><button id="login">Adicionar conta OneDrive</button></section>
-<nav><button data-tab="folders">Pastas</button><button data-tab="accounts">Contas</button></nav>
+<section id="tab-sent" hidden><div id="sent"></div></section>
+<nav><button data-tab="folders">Pastas</button><button data-tab="accounts">Contas</button><button data-tab="sent">Enviados</button></nav>
 <dialog id="editor"><h3>Par de pastas</h3><label>Nome<input id="name"></label><label>Conta<select id="account"></select></label>
 <label>Pasta no celular<br><button type="button" id="local"></button></label><label>Pasta no OneDrive<input id="remote"></label>
 <label>Método<select id="method"><option value="upload">Envio apenas</option><option value="upload-delete">Enviar e excluir do celular</option></select></label>

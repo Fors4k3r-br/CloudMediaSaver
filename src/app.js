@@ -1,6 +1,7 @@
 import { APP_VERSION, APP_BUILD } from '../changelog.js';
 import { registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import { compressPhoto } from './compress.js';
 import { video, source } from './video.js';
 import { DedupStore } from './dedupStore.js';
@@ -21,9 +22,26 @@ const gb = n => `${(n / 1e9).toFixed(1)} GB`;
 const UPLOAD_DELETE = 'upload-delete';
 let cancelled = false, total;
 
+const HISTORY = 'cloudMediaSaver_history_v1';
+const history = () => JSON.parse(localStorage.getItem(HISTORY)) || [];
+function remember(entry) {
+  try { localStorage.setItem(HISTORY, JSON.stringify([entry, ...history()].slice(0, 500))); }
+  catch { /* histórico é opcional: não interrompe a sincronização */ }
+}
+
+function renderSent() {
+  const items = history();
+  $('sent').replaceChildren(...(items.length ? items.map(e => card(
+    el('strong', { textContent: e.name }),
+    el('p', { textContent: `${e.date} · ${e.account}` }),
+    el('p', { textContent: `${mb(e.before)} → ${mb(e.after)}` }),
+    ...(e.url ? [button('Abrir no OneDrive', () => Browser.open({ url: e.url }))] : [])))
+    : [el('p', { textContent: 'Nenhum envio registrado.' })]));
+}
+
 function show(tab) {
-  for (const name of ['folders', 'accounts']) $(`tab-${name}`).hidden = name !== tab;
-  tab === 'accounts' ? renderAccounts() : renderFolders();
+  for (const name of ['folders', 'accounts', 'sent']) $(`tab-${name}`).hidden = name !== tab;
+  ({ folders: renderFolders, accounts: renderAccounts, sent: renderSent })[tab]();
 }
 for (const b of document.querySelectorAll('nav button')) b.onclick = () => show(b.dataset.tab);
 $('version').textContent = `v${APP_VERSION} (build ${APP_BUILD})`;
@@ -110,7 +128,8 @@ async function syncFile(pair, info, dedup) {
     file = await readSafFile(info.uri, { name: info.name, size: info.size, type: info.mimeType, lastModified: info.lastModified });
     key = { name: file.name, size: file.size, hash: await DedupStore.computeHash(file) };
   }
-  if (dedup.has(key)) return total.skipped++;
+  const sentId = dedup.remoteId(key);
+  if (sentId && await drive.exists(pair.accountId, sentId)) return total.skipped++;
   const found = await drive.findUploaded(pair.accountId, path, info.lastModified)
     || isVideo && await drive.findUploaded(pair.accountId, mp4, info.lastModified);
   if (found) { dedup.markSaved(key, found); return total.skipped++; }
@@ -131,6 +150,8 @@ async function syncFile(pair, info, dedup) {
     const item = await drive.uploadFile(pair.accountId, blob, path, info.lastModified);
     dedup.markSaved(key, item.id);
     total.sent++;
+    remember({ name: info.name, date: new Date().toLocaleString('pt-BR'), before: info.size, after: blob.size,
+      account: listAccounts().find(a => a.id === pair.accountId)?.email, url: item.webUrl });
     log(`${info.relativePath}: ${mb(info.size)} → ${mb(blob.size)}`);
     // Só apaga o que acabou de ser enviado e cujo tamanho o OneDrive confirmou.
     if (pair.method === UPLOAD_DELETE) {

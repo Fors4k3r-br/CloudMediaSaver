@@ -1,8 +1,24 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.11';
-export const APP_BUILD = 15;
+export const APP_VERSION = '0.4.13';
+export const APP_BUILD = 17;
 
 export const CHANGELOG = [
+  {
+    version: '0.4.13',
+    build: 17,
+    date: '2026-12-30',
+    changes: [
+      'Aba Enviados e geração de APK/AAB assinados com publicação em Releases.'
+    ]
+  },
+  {
+    version: '0.4.12',
+    build: 16,
+    date: '2026-12-30',
+    changes: [
+      'Arquivos apagados do OneDrive voltam a ser enviados na próxima sincronização.'
+    ]
+  },
   {
     version: '0.4.11',
     build: 15,

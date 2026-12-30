@@ -102,6 +102,15 @@ export const onedriveProvider = {
     return (await res.json()).quota;
   },
 
+  /** Confirma que o item enviado continua no OneDrive (fora da lixeira). */
+  async exists(account, id) {
+    const res = await fetch(`${DRIVE}/items/${encodeURIComponent(id)}?$select=id,deleted`,
+      { headers: { Authorization: `Bearer ${await access(account)}` } });
+    if (res.status === 404) return false;
+    if (!res.ok) throw await failure('Não foi possível consultar o OneDrive', res);
+    return !(await res.json()).deleted;
+  },
+
   /** Item no mesmo caminho e com a mesma data, ou null. */
   async findUploaded(account, path, lastModified) {
     const res = await fetch(`${DRIVE}/root:/${encode(path)}?$select=id,fileSystemInfo`,
