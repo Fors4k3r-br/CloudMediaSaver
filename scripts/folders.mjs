@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { FolderManager } from '../src/folderManager.js';
+const data = {};
+const storage = { getItem: k => data[k] ?? null, setItem: (k, v) => { data[k] = v; } };
+const m = new FolderManager({ storage });
+m.add({ uri: 'a', name: 'DCIM' }); m.add({ uri: 'b', name: 'Fotos' });
+m.setIncludeSubdirectories('b', true);
+const [a, b] = new FolderManager({ storage }).folders;
+assert.equal(m.shouldProcessEntry(a, 'x/y.jpg'), false);
+assert.equal(m.shouldProcessEntry(b, 'x/y.jpg'), true);
+console.log('Pastas: OK');

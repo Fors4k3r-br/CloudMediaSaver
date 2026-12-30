@@ -1,0 +1,103 @@
+import { registerPlugin } from '@capacitor/core';
+import { compressPhoto } from './compress.js';
+import { video, source } from './video.js';
+import { DedupStore } from './dedupStore.js';
+import { FolderManager } from './folderManager.js';
+import { readSafFile, setKeepScreenOn } from './platform/fileAccess.js';
+import { onedriveProvider as drive } from './providers/onedriveProvider.js';
+
+const saf = registerPlugin('CloudPhotoSaverSAF');
+const $ = id => document.getElementById(id);
+const el = (tag, props) => Object.assign(document.createElement(tag), props);
+const folders = new FolderManager();
+const dedup = new DedupStore({ providerId: drive.id });
+const log = text => $('log').prepend(el('li', { textContent: text }));
+
+let cancelled = false;
+video.addListener('progress', e => { $('progress').textContent = `Comprimindo vídeo: ${e.percent}%`; });
+$('cancel').onclick = () => { cancelled = true; video.cancel().catch(() => {}); };
+
+async function syncVideo(folder, info) {
+  // Sem hash: vídeos grandes não cabem na memória.
+  const entry = { name: `${folder.uri}|${info.relativePath}|${info.lastModified}`, size: info.size };
+  if (dedup.has(entry)) return;
+  let small = null;
+  try {
+    if ($('saver').checked) {
+      try { small = await video.compress({ uri: info.uri }); }
+      catch (error) { if (cancelled) return; log(`${info.relativePath}: enviando original (${error.message})`); }
+    }
+    if (cancelled) return;
+    const use = small?.uri && small.size > 0 && small.size < info.size;
+    const path = `${folder.name}/${info.relativePath}`;
+    $('progress').textContent = `Enviando ${info.name}`;
+    dedup.markSaved(entry, await drive.uploadFile(
+      source(use ? small.uri : info.uri, use ? small.size : info.size),
+      use ? path.replace(/\.[^./]+$/, '') + '.mp4' : path, info.lastModified));
+    log(`Enviado: ${info.relativePath}`);
+  } finally {
+    if (small?.uri) await video.remove({ uri: small.uri });
+    $('progress').textContent = '';
+  }
+}
+
+function render() {
+  $('folders').replaceChildren(...folders.folders.map(folder => {
+    const box = el('input', { type: 'checkbox', checked: folder.includeSubdirectories,
+      onchange: () => folders.setIncludeSubdirectories(folder.uri, box.checked) });
+    const label = el('label', {});
+    label.append(box, ' incluir subpastas');
+    const item = el('li', {});
+    item.append(el('strong', { textContent: folder.name }), label,
+      el('button', { textContent: 'Remover', onclick: () => { folders.remove(folder.uri); render(); } }));
+    return item;
+  }));
+}
+
+$('client').value = localStorage.getItem('cloudPhotoSaver_msClientId') || '';
+$('login').onclick = async () => {
+  const id = $('client').value.trim();
+  if (!id) return log('Informe o ID do aplicativo (cliente).');
+  localStorage.setItem('cloudPhotoSaver_msClientId', id);
+  try {
+    await drive.authenticate(id, c => { $('status').textContent = `Abra ${c.verification_uri} e digite ${c.user_code}`; });
+    $('status').textContent = 'Conectado ao OneDrive';
+  } catch (error) { $('status').textContent = error.message; }
+};
+$('add').onclick = async () => {
+  try {
+    const picked = await saf.pickDirectory();
+    if (picked?.uri) { folders.add(picked); render(); }
+  } catch (error) { log(`Seleção de pasta só funciona no app Android: ${error.message}`); }
+};
+$('sync').onclick = async () => {
+  if (!drive.isAuthenticated()) return log('Entre na Microsoft primeiro.');
+  $('sync').disabled = true;
+  cancelled = false;
+  await setKeepScreenOn(true);
+  try {
+  for (const folder of folders.folders) {
+    try {
+      const { files } = await saf.listFiles({ treeUri: folder.uri, recursive: folder.includeSubdirectories });
+      for (const info of files) {
+        if (!/^(image|video)\//.test(info.mimeType) || !folders.shouldProcessEntry(folder, info.relativePath)) continue;
+        if (cancelled) break;
+        try {
+          if (info.mimeType.startsWith('video/')) { await syncVideo(folder, info); continue; }
+          const file = await readSafFile(info.uri, { name: info.name, size: info.size, type: info.mimeType, lastModified: info.lastModified });
+          const entry = { name: file.name, size: file.size, hash: await DedupStore.computeHash(file) };
+          if (dedup.has(entry)) continue;
+          const blob = $('saver').checked ? await compressPhoto(file) : file;
+          dedup.markSaved(entry, await drive.uploadFile(blob, `${folder.name}/${info.relativePath}`, file.lastModified));
+          log(`Enviado: ${info.relativePath}`);
+        } catch (error) { log(`${info.relativePath}: ${error.message}`); }
+      }
+    } catch (error) { log(`${folder.name}: ${error.message}`); }
+  }
+  log(cancelled ? 'Sincronização cancelada.' : 'Sincronização concluída.');
+  } finally {
+    await setKeepScreenOn(false);
+    $('sync').disabled = false;
+  }
+};
+render();
