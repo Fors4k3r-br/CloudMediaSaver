@@ -1,4 +1,4 @@
-package br.com.cloudphotosaver.saf;
+package br.com.cloudmediasaver.saf;
 
 import android.content.ContentResolver;
 import android.content.ClipData;
@@ -35,13 +35,13 @@ import java.util.Map;
 import java.util.UUID;
 import android.view.WindowManager;
 
-@CapacitorPlugin(name = "CloudPhotoSaverSAF", permissions = {
+@CapacitorPlugin(name = "CloudMediaSaverSAF", permissions = {
     @Permission(alias = "mediaLocation", strings = { Manifest.permission.ACCESS_MEDIA_LOCATION }),
     @Permission(alias = "mediaImages", strings = { Manifest.permission.READ_MEDIA_IMAGES }),
     @Permission(alias = "mediaVisualSelected", strings = { "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" }),
     @Permission(alias = "legacyStorage", strings = { Manifest.permission.READ_EXTERNAL_STORAGE })
 })
-public class CloudPhotoSaverSAFPlugin extends Plugin {
+public class CloudMediaSaverSAFPlugin extends Plugin {
 
     private static final int MAX_STREAM_CHUNK_BYTES = 256 * 1024;
     private final Map<String, WriteSession> writeSessions = new HashMap<>();
@@ -66,7 +66,7 @@ public class CloudPhotoSaverSAFPlugin extends Plugin {
 
     @PluginMethod
     public void createDiagnosticDocument(PluginCall call) {
-        String filename = call.getString("filename", "CloudPhotoSaver_diagnostico.json");
+        String filename = call.getString("filename", "CloudMediaSaver_diagnostico.json");
         String mimeType = call.getString("mimeType", "application/json");
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -95,7 +95,7 @@ public class CloudPhotoSaverSAFPlugin extends Plugin {
 
     @PluginMethod
     public void saveCsv(PluginCall call) {
-        String filename = call.getString("filename", "relatorio_cloudphotosaver.csv");
+        String filename = call.getString("filename", "relatorio_cloudmediasaver.csv");
         String content = call.getString("content");
         if (content == null) {
             call.reject("Conteúdo do relatório CSV ausente");
@@ -230,7 +230,7 @@ public class CloudPhotoSaverSAFPlugin extends Plugin {
                 row.put("canWrite", (grantedFlags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0);
                 files.put(row);
             } catch (Exception error) {
-                android.util.Log.e("CloudPhotoSaverSAF", "Falha ao obter metadados da mídia: " + uri, error);
+                android.util.Log.e("CloudMediaSaverSAF", "Falha ao obter metadados da mídia: " + uri, error);
             }
         }
         JSObject response = new JSObject();
@@ -249,7 +249,7 @@ public class CloudPhotoSaverSAFPlugin extends Plugin {
             return;
         }
         Uri uri = Uri.parse(uriStr);
-        File directory = new File(getContext().getCacheDir(), "cloudphotosaver-gallery-stage");
+        File directory = new File(getContext().getCacheDir(), "cloudmediasaver-gallery-stage");
         File target = null;
         try {
             if (!directory.exists() && !directory.mkdirs()) {
@@ -318,7 +318,7 @@ public class CloudPhotoSaverSAFPlugin extends Plugin {
             if (copied <= 0L) throw new IllegalStateException("A cópia temporária ficou vazia");
             String tempId = UUID.randomUUID().toString();
             synchronized (stagedMediaFiles) { stagedMediaFiles.put(tempId, target); }
-            android.util.Log.i("CloudPhotoSaverStage", "Cópia temporária concluída: bytes=" + copied
+            android.util.Log.i("CloudMediaSaverStage", "Cópia temporária concluída: bytes=" + copied
                 + ", route=" + route + ", mediaLocationPermission=" + mediaLocationGranted
                 + ", photoPickerUri=" + photoPickerUri
                 + ", pickerLocationMetadataRequested=" + pickerLocationMetadataRequested);
@@ -336,7 +336,7 @@ public class CloudPhotoSaverSAFPlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             if (target != null && target.exists()) target.delete();
-            android.util.Log.e("CloudPhotoSaverStage", "Falha ao copiar URI para cache privado", e);
+            android.util.Log.e("CloudMediaSaverStage", "Falha ao copiar URI para cache privado", e);
             call.reject("Falha na cópia temporária nativa: " + e.getMessage(), e);
         }
     }
@@ -604,11 +604,11 @@ public class CloudPhotoSaverSAFPlugin extends Plugin {
                 input = getContext().getContentResolver().openInputStream(readUri);
             } catch (SecurityException | UnsupportedOperationException originalAccessDenied) {
                 if (readUri.equals(uri)) throw originalAccessDenied;
-                android.util.Log.w("CloudPhotoSaverGPS", "Acesso ao original negado; tentando leitura normal para permitir diagnóstico/proteção GPS.", originalAccessDenied);
+                android.util.Log.w("CloudMediaSaverGPS", "Acesso ao original negado; tentando leitura normal para permitir diagnóstico/proteção GPS.", originalAccessDenied);
                 readRoute = readRoute + ":fallback-normal-uri";
                 input = getContext().getContentResolver().openInputStream(uri);
             }
-            android.util.Log.i("CloudPhotoSaverGPS", "Leitura de mídia: scheme=" + uri.getScheme()
+            android.util.Log.i("CloudMediaSaverGPS", "Leitura de mídia: scheme=" + uri.getScheme()
                 + ", authority=" + uri.getAuthority() + ", route=" + readRoute
                 + ", mediaLocationPermission=" + mediaLocationGranted);
             if (input == null) throw new IllegalStateException("Não foi possível abrir o arquivo para leitura");

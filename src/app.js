@@ -1,3 +1,4 @@
+import { APP_VERSION } from '../changelog.js';
 import { registerPlugin } from '@capacitor/core';
 import { compressPhoto } from './compress.js';
 import { video, source } from './video.js';
@@ -6,7 +7,8 @@ import { FolderManager } from './folderManager.js';
 import { readSafFile, setKeepScreenOn } from './platform/fileAccess.js';
 import { onedriveProvider as drive } from './providers/onedriveProvider.js';
 
-const saf = registerPlugin('CloudPhotoSaverSAF');
+document.getElementById('version').textContent = `v${APP_VERSION}`;
+const saf = registerPlugin('CloudMediaSaverSAF');
 const $ = id => document.getElementById(id);
 const el = (tag, props) => Object.assign(document.createElement(tag), props);
 const folders = new FolderManager();
@@ -54,11 +56,11 @@ function render() {
   }));
 }
 
-$('client').value = localStorage.getItem('cloudPhotoSaver_msClientId') || '';
+$('client').value = localStorage.getItem('cloudMediaSaver_msClientId') || '';
 $('login').onclick = async () => {
   const id = $('client').value.trim();
   if (!id) return log('Informe o ID do aplicativo (cliente).');
-  localStorage.setItem('cloudPhotoSaver_msClientId', id);
+  localStorage.setItem('cloudMediaSaver_msClientId', id);
   try {
     await drive.authenticate(id, c => { $('status').textContent = `Abra ${c.verification_uri} e digite ${c.user_code}`; });
     $('status').textContent = 'Conectado ao OneDrive';

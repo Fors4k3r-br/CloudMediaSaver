@@ -1,4 +1,4 @@
-const SAF_BRIDGE_GLOBAL = 'CloudPhotoSaverSAF';
+const SAF_BRIDGE_GLOBAL = 'CloudMediaSaverSAF';
 
 export function isAndroidCapacitor() {
   try {
@@ -15,7 +15,7 @@ export function isAndroidCapacitor() {
 export function getSafBridge() {
   if (typeof window === 'undefined') return null;
   if (window[SAF_BRIDGE_GLOBAL]) return window[SAF_BRIDGE_GLOBAL];
-  if (window.Capacitor?.Plugins?.CloudPhotoSaverSAF) return window.Capacitor.Plugins.CloudPhotoSaverSAF;
+  if (window.Capacitor?.Plugins?.CloudMediaSaverSAF) return window.Capacitor.Plugins.CloudMediaSaverSAF;
   return null;
 }
 
@@ -196,7 +196,7 @@ export async function pickNativeAndroidMedia(beforeRead = null, onRead = null) {
         lastModified: Number(row.lastModified || staged.lastModified || 0)
       });
       if (file.size !== totalBytes) throw new Error(`A cópia transferida de ${name} não passou na validação de tamanho.`);
-      console.info('[CloudPhotoSaver][Galeria nativa] Cópia temporária validada', {
+      console.info('[CloudMediaSaver][Galeria nativa] Cópia temporária validada', {
         name,
         bytes: totalBytes,
         readRoute: staged.readRoute || null,
@@ -209,7 +209,7 @@ export async function pickNativeAndroidMedia(beforeRead = null, onRead = null) {
         try { await bridge.finishReadFile({ sessionId: readSessionId }); } catch {}
       }
       const cleanup = await bridge.deleteStagedFile({ tempId: staged.tempId }).catch(() => null);
-      if (!cleanup?.ok) console.warn('[CloudPhotoSaver][Galeria nativa] Não foi possível limpar a cópia temporária', { name, tempId: staged.tempId });
+      if (!cleanup?.ok) console.warn('[CloudMediaSaver][Galeria nativa] Não foi possível limpar a cópia temporária', { name, tempId: staged.tempId });
     }
     entries.push({ file, relativePath: name, safUri: row.canWrite ? uri : null });
   }

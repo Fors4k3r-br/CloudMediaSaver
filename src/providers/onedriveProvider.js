@@ -41,7 +41,7 @@ export const onedriveProvider = {
     const item = { '@microsoft.graph.conflictBehavior': 'rename' };
     if (lastModified) item.fileSystemInfo = { lastModifiedDateTime: new Date(lastModified).toISOString() };
     const encoded = path.split('/').map(encodeURIComponent).join('/');
-    const start = await fetch(`https://graph.microsoft.com/v1.0/me/drive/root:/CloudPhotoSaver/${encoded}:/createUploadSession`, {
+    const start = await fetch(`https://graph.microsoft.com/v1.0/me/drive/root:/CloudMediaSaver/${encoded}:/createUploadSession`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ item })

@@ -1,4 +1,4 @@
-package br.com.cloudphotosaver.video;
+package br.com.cloudmediasaver.video;
 
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;

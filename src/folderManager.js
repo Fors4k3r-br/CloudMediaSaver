@@ -1,4 +1,4 @@
-const KEY = 'cloudPhotoSaver_folderConfig_v1';
+const KEY = 'cloudMediaSaver_folderConfig_v1';
 
 export class FolderManager {
   constructor({ storage = globalThis.localStorage } = {}) {

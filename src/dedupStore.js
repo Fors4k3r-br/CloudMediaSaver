@@ -1,4 +1,4 @@
-const STORAGE_KEY = 'cloudPhotoSaver_dedupIndex_v1';
+const STORAGE_KEY = 'cloudMediaSaver_dedupIndex_v1';
 
 export class DedupStore {
   #raw = null;

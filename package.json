@@ -1,3 +1,16 @@
-{"name":"cloudphotosaver","version":"0.4.2","private":true,"type":"module",
-"scripts":{"dev":"vite","build":"vite build","check":"node scripts/test.mjs && node scripts/folders.mjs && vite build"},
-"dependencies":{"@capacitor/core":"7.6.11"},"devDependencies":{"vite":"6.4.6"}}
+{
+  "name": "cloudmediasaver",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "node scripts/test.mjs && node scripts/folders.mjs && vite build"
+  },
+  "dependencies": {
+    "@capacitor/core": "7.6.11"
+  },
+  "devDependencies": {
+    "vite": "6.4.6"
+  }
+}
