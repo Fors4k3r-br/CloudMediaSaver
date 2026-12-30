@@ -1,8 +1,16 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.6';
-export const APP_BUILD = 10;
+export const APP_VERSION = '0.4.7';
+export const APP_BUILD = 11;
 
 export const CHANGELOG = [
+  {
+    version: '0.4.7',
+    build: 11,
+    date: '2026-12-30',
+    changes: [
+      'O APK lê o ID do aplicativo Microsoft de um segredo do GitHub.'
+    ]
+  },
   {
     version: '0.4.6',
     build: 10,
