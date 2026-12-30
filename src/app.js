@@ -1,5 +1,6 @@
 import { APP_VERSION, APP_BUILD } from '../changelog.js';
 import { registerPlugin } from '@capacitor/core';
+import { App } from '@capacitor/app';
 import { compressPhoto } from './compress.js';
 import { video, source } from './video.js';
 import { DedupStore } from './dedupStore.js';
@@ -56,15 +57,19 @@ function render() {
   }));
 }
 
-$('client').value = localStorage.getItem('cloudMediaSaver_msClientId') || '';
-$('login').onclick = async () => {
-  const id = $('client').value.trim();
-  if (!id) return log('Informe o ID do aplicativo (cliente).');
-  localStorage.setItem('cloudMediaSaver_msClientId', id);
-  try {
-    await drive.authenticate(id, c => { $('status').textContent = `Abra ${c.verification_uri} e digite ${c.user_code}`; });
-    $('status').textContent = 'Conectado ao OneDrive';
-  } catch (error) { $('status').textContent = error.message; }
+const CLIENT_ID = import.meta.env.VITE_ID_DO_APLICATIVO_MICROSOFT || '';
+const status = text => { $('status').textContent = text; };
+const connected = ok => { if (ok) status('Conectado ao OneDrive'); };
+const failed = error => status(error.message);
+const redirect = url => drive.handleRedirect(url).then(connected, failed);
+App.addListener('appUrlOpen', event => redirect(event.url));
+// Se o Android fechou o app durante o login, o retorno chega na abertura.
+App.getLaunchUrl().then(launch => launch?.url && redirect(launch.url)).catch(() => {});
+drive.resume().then(connected, failed);
+$('login').onclick = () => {
+  if (!CLIENT_ID) return status('APK gerado sem o ID do aplicativo Microsoft.');
+  status('Aguardando o login…');
+  drive.authenticate(CLIENT_ID).catch(failed);
 };
 $('add').onclick = async () => {
   try {
@@ -73,7 +78,7 @@ $('add').onclick = async () => {
   } catch (error) { log(`Seleção de pasta só funciona no app Android: ${error.message}`); }
 };
 $('sync').onclick = async () => {
-  if (!drive.isAuthenticated()) return log('Entre na Microsoft primeiro.');
+  if (!drive.isAuthenticated() && !(await drive.resume().catch(() => false))) return log('Entre na Microsoft primeiro.');
   $('sync').disabled = true;
   cancelled = false;
   await setKeepScreenOn(true);

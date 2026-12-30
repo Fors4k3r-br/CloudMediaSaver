@@ -21,6 +21,16 @@ public class MainActivity extends BridgeActivity {
 `);
 fs.mkdirSync(`${java}/video`, { recursive: true });
 fs.copyFileSync('src/android/VideoPlugin.java', `${java}/video/VideoPlugin.java`);
+const manifest = 'android/app/src/main/AndroidManifest.xml';
+// O token salvo não deve ir para o backup do Android.
+fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('android:allowBackup="true"', 'android:allowBackup="false"'));
+fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('</activity>', `    <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="cloudmediasaver" android:host="auth" />
+            </intent-filter>
+        </activity>`));
 const gradle = 'android/app/build.gradle';
 fs.writeFileSync(gradle, fs.readFileSync(gradle, 'utf8').replace(/dependencies\s*\{/, '$&\n    implementation "androidx.documentfile:documentfile:1.0.1"\n    implementation "androidx.media3:media3-transformer:1.4.1"\n    implementation "androidx.media3:media3-effect:1.4.1"\n    implementation "androidx.media3:media3-common:1.4.1"'));
 const version = APP_VERSION;

@@ -8,6 +8,8 @@
     "check": "node scripts/version.mjs && node scripts/test.mjs && node scripts/folders.mjs && vite build"
   },
   "dependencies": {
+    "@capacitor/app": "7.1.2",
+    "@capacitor/browser": "7.0.5",
     "@capacitor/core": "7.6.11"
   },
   "devDependencies": {

@@ -1,8 +1,24 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.4';
-export const APP_BUILD = 8;
+export const APP_VERSION = '0.4.6';
+export const APP_BUILD = 10;
 
 export const CHANGELOG = [
+  {
+    version: '0.4.6',
+    build: 10,
+    date: '2026-12-30',
+    changes: [
+      'Login Microsoft direto pelo app, sem código. ID do aplicativo definido pela variável do GitHub.'
+    ]
+  },
+  {
+    version: '0.4.5',
+    build: 9,
+    date: '2026-12-30',
+    changes: [
+      'A conexão com a Microsoft é mantida ao trocar de app ou reabrir o aplicativo.'
+    ]
+  },
   {
     version: '0.4.4',
     build: 8,
