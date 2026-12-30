@@ -37,7 +37,7 @@ import android.view.WindowManager;
 
 @CapacitorPlugin(name = "CloudMediaSaverSAF", permissions = {
     @Permission(alias = "mediaLocation", strings = { Manifest.permission.ACCESS_MEDIA_LOCATION }),
-    @Permission(alias = "mediaImages", strings = { Manifest.permission.READ_MEDIA_IMAGES }),
+    @Permission(alias = "mediaImages", strings = { Manifest.permission.READ_MEDIA_IMAGES, "android.permission.READ_MEDIA_VIDEO" }),
     @Permission(alias = "mediaVisualSelected", strings = { "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" }),
     @Permission(alias = "legacyStorage", strings = { Manifest.permission.READ_EXTERNAL_STORAGE })
 })

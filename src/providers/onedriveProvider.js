@@ -95,6 +95,18 @@ export const onedriveProvider = {
   /** Reconecta com a sessão salva. */
   async resume() { return refresh(); },
 
+  /** Id do arquivo já presente no mesmo caminho e com a mesma data, ou null. */
+  async findUploaded(path, lastModified) {
+    if (!this.isAuthenticated() && !(await refresh())) throw new Error('Entre novamente na Microsoft');
+    const res = await fetch(`${DRIVE}/root:/CloudMediaSaver/${encode(path)}?$select=id,fileSystemInfo`,
+      { headers: { Authorization: `Bearer ${token}` } });
+    if (res.status === 404) return null;
+    if (!res.ok) throw await failure('Não foi possível consultar o OneDrive', res);
+    const item = await res.json();
+    const remote = Date.parse(item.fileSystemInfo?.lastModifiedDateTime);
+    return lastModified && Math.abs(remote - lastModified) < 2000 ? item.id : null;
+  },
+
   async uploadFile(blob, path, lastModified) {
     if (!this.isAuthenticated() && !(await refresh())) throw new Error('Entre novamente na Microsoft');
     if (!blob.size) throw new Error('Arquivo vazio');

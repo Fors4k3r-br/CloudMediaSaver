@@ -1,8 +1,16 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.8';
-export const APP_BUILD = 12;
+export const APP_VERSION = '0.4.9';
+export const APP_BUILD = 13;
 
 export const CHANGELOG = [
+  {
+    version: '0.4.9',
+    build: 13,
+    date: '2026-12-30',
+    changes: [
+      'Pede as permissões que preservam o GPS e não reenvia arquivos que já estão no OneDrive.'
+    ]
+  },
   {
     version: '0.4.8',
     build: 12,

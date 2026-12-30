@@ -24,6 +24,10 @@ async function syncVideo(folder, info) {
   // Sem hash: vídeos grandes não cabem na memória.
   const entry = { name: `${folder.uri}|${info.relativePath}|${info.lastModified}`, size: info.size };
   if (dedup.has(entry)) return;
+  const remotePath = `${folder.name}/${info.relativePath}`;
+  const found = await drive.findUploaded(remotePath, info.lastModified)
+    || await drive.findUploaded(remotePath.replace(/\.[^./]+$/, '') + '.mp4', info.lastModified);
+  if (found) { dedup.markSaved(entry, found); return; }
   let small = null;
   try {
     if ($('saver').checked) {
@@ -81,6 +85,14 @@ $('sync').onclick = async () => {
   if (!drive.isAuthenticated() && !(await drive.resume().catch(() => false))) return log('Entre na Microsoft primeiro.');
   $('sync').disabled = true;
   cancelled = false;
+  // Sem estas permissões o Android entrega as fotos sem as coordenadas.
+  const media = await saf.requestMediaReadPermissions().catch(() => null);
+  const location = await saf.requestMediaLocationPermission().catch(() => null);
+  if (!media?.granted || media.selectedAccess && !media.fullAccess || !location?.granted) {
+    log('Permita o acesso a todas as fotos e vídeos e à localização das mídias nas configurações do app. Nada foi enviado.');
+    $('sync').disabled = false;
+    return;
+  }
   await setKeepScreenOn(true);
   try {
   for (const folder of folders.folders) {
@@ -94,6 +106,8 @@ $('sync').onclick = async () => {
           const file = await readSafFile(info.uri, { name: info.name, size: info.size, type: info.mimeType, lastModified: info.lastModified });
           const entry = { name: file.name, size: file.size, hash: await DedupStore.computeHash(file) };
           if (dedup.has(entry)) continue;
+          const found = await drive.findUploaded(`${folder.name}/${info.relativePath}`, file.lastModified);
+          if (found) { dedup.markSaved(entry, found); continue; }
           const blob = $('saver').checked ? await compressPhoto(file) : file;
           dedup.markSaved(entry, await drive.uploadFile(blob, `${folder.name}/${info.relativePath}`, file.lastModified));
           log(`Enviado: ${info.relativePath}`);

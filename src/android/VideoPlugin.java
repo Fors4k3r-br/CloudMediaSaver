@@ -2,6 +2,8 @@ package br.com.cloudmediasaver.video;
 
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.os.Build;
+import android.provider.MediaStore;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
@@ -21,12 +23,24 @@ public class VideoPlugin extends Plugin {
     private PluginCall pending;
     private File output;
 
+    /** Pede o arquivo sem a ocultação de GPS; se não for possível, usa a URI recebida. */
+    private Uri original(Uri uri) {
+        if (Build.VERSION.SDK_INT < 29 || !"content".equals(uri.getScheme())) return uri;
+        try {
+            Uri full = MediaStore.setRequireOriginal(MediaStore.getMediaUri(getContext(), uri));
+            getContext().getContentResolver().openInputStream(full).close();
+            return full;
+        } catch (Exception e) {
+            return uri;
+        }
+    }
+
     @PluginMethod
     public void compress(PluginCall call) {
         main.post(() -> {
             if (pending != null) { call.reject("Já há uma compressão em andamento"); return; }
             try {
-                Uri input = Uri.parse(call.getString("uri"));
+                Uri input = original(Uri.parse(call.getString("uri")));
                 MediaMetadataRetriever meta = new MediaMetadataRetriever();
                 int w, h, rotation;
                 try {
@@ -95,7 +109,7 @@ public class VideoPlugin extends Plugin {
 
     @PluginMethod
     public void read(PluginCall call) {
-        try (InputStream in = getContext().getContentResolver().openInputStream(Uri.parse(call.getString("uri")))) {
+        try (InputStream in = getContext().getContentResolver().openInputStream(original(Uri.parse(call.getString("uri"))))) {
             long left = call.getData().getLong("offset");
             while (left > 0) {
                 long skipped = in.skip(left);

@@ -31,6 +31,10 @@ fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('</activity
                 <data android:scheme="cloudmediasaver" android:host="auth" />
             </intent-filter>
         </activity>`));
+const permissions = ['ACCESS_MEDIA_LOCATION', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO', 'READ_MEDIA_VISUAL_USER_SELECTED']
+  .map(name => `    <uses-permission android:name="android.permission.${name}" />\n`).join('')
+  + '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n';
+fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('</manifest>', `${permissions}</manifest>`));
 const gradle = 'android/app/build.gradle';
 fs.writeFileSync(gradle, fs.readFileSync(gradle, 'utf8').replace(/dependencies\s*\{/, '$&\n    implementation "androidx.documentfile:documentfile:1.0.1"\n    implementation "androidx.media3:media3-transformer:1.4.1"\n    implementation "androidx.media3:media3-effect:1.4.1"\n    implementation "androidx.media3:media3-common:1.4.1"'));
 const version = APP_VERSION;
