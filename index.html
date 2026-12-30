@@ -14,14 +14,20 @@ button,select,input:not([type=checkbox]){font:inherit;padding:.6rem .8rem;border
 .switch:checked{background:#0f766e}.switch:checked::after{left:1.6rem}
 #add{position:fixed;right:1rem;bottom:calc(1rem + env(safe-area-inset-bottom));background:#0f766e;color:#fff;border-radius:18px;padding:1rem}
 label{display:block;margin:.8rem 0}label>select,label>input:not([type=checkbox]){width:100%;box-sizing:border-box}
-dialog{width:88%;border-radius:12px}ul{padding-left:1.1rem}li{overflow-wrap:anywhere}</style></head>
+dialog{width:88%;border-radius:12px}ul{padding-left:1.1rem}li{overflow-wrap:anywhere}.icon svg{width:1.2em;height:1.2em;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;vertical-align:middle}
+.line{display:flex;gap:.6rem;align-items:center}.empty{text-align:center;padding:3rem 1rem}.empty .icon{display:block;font-size:3rem;color:var(--a)}
+.big{font-size:1.4rem;font-weight:700;color:var(--a)}.thumb{width:48px;height:48px;object-fit:cover;border-radius:8px}
+progress{width:100%;height:.8rem;accent-color:#0f766e}button.small{padding:.35rem .7rem;font-size:.9rem}#cancel{color:light-dark(#b91c1c,#fca5a5)}#files{padding:0;list-style:none}
+</style></head>
 <body><div class="top"><header><img src="./logo.png" width="34" alt=""><strong>CloudMediaSaver</strong><button id="sync" aria-label="Sincronizar pastas ativas">⟳</button></header>
-<nav><button data-tab="history">Histórico</button><button data-tab="folders">Pastas</button><button data-tab="accounts">Contas</button></nav></div>
-<main id="main"><p id="progress"></p><button id="cancel" hidden>Cancelar sincronização</button>
+<nav><button data-tab="accounts">Contas</button><button data-tab="folders">Pastas</button><button data-tab="history">Histórico</button></nav></div>
+<main id="main"><div id="progress-card" class="card" hidden><div class="row"><strong id="p-title"></strong><button id="cancel">Cancelar</button></div>
+<progress id="p-bar" max="100" value="0"></progress><p>Tempo estimado: <b id="p-eta"></b></p><p>Tempo decorrido: <b id="p-time"></b></p>
+<p>Velocidade atual: <b id="p-speed"></b></p><p>Etapa: <span id="p-stage"></span></p><p>Arquivo: <code id="p-file"></code></p></div>
 <section id="tab-history" hidden><div id="history"></div></section>
-<section id="tab-folders"><div class="card row"><span>Sincronização automática<br><small>Em breve</small></span><input type="checkbox" class="switch" disabled aria-label="Sincronização automática"></div>
+<section id="tab-folders" hidden><div class="card row"><span>Sincronização automática<br><small>Em breve</small></span><input type="checkbox" class="switch" disabled aria-label="Sincronização automática"></div>
 <div id="folders"></div><ul id="log"></ul></section>
-<section id="tab-accounts" hidden><div id="accounts"></div><button id="login">Adicionar conta OneDrive</button></section>
+<section id="tab-accounts"><div id="accounts"></div><button id="login">Adicionar conta OneDrive</button></section>
 <p style="text-align:center"><small id="version"></small></p></main>
 <button id="add">＋ Adicionar pastas</button>
 <dialog id="editor"><h3>Par de pastas</h3><label>Nome<input id="name"></label><label>Conta<select id="account"></select></label>
