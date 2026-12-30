@@ -1,4 +1,4 @@
-import { APP_VERSION } from '../changelog.js';
+import { APP_VERSION, APP_BUILD } from '../changelog.js';
 import { registerPlugin } from '@capacitor/core';
 import { compressPhoto } from './compress.js';
 import { video, source } from './video.js';
@@ -7,7 +7,7 @@ import { FolderManager } from './folderManager.js';
 import { readSafFile, setKeepScreenOn } from './platform/fileAccess.js';
 import { onedriveProvider as drive } from './providers/onedriveProvider.js';
 
-document.getElementById('version').textContent = `v${APP_VERSION}`;
+document.getElementById('version').textContent = `v${APP_VERSION} (build ${APP_BUILD})`;
 const saf = registerPlugin('CloudMediaSaverSAF');
 const $ = id => document.getElementById(id);
 const el = (tag, props) => Object.assign(document.createElement(tag), props);

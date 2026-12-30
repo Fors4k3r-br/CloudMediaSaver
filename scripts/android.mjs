@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { APP_VERSION } from '../changelog.js';
+import { APP_VERSION, APP_BUILD } from '../changelog.js';
 const java = 'android/app/src/main/java/br/com/cloudmediasaver';
 fs.mkdirSync(`${java}/saf`, { recursive: true });
 fs.copyFileSync('src/android/CloudMediaSaverSAFPlugin.java', `${java}/saf/CloudMediaSaverSAFPlugin.java`);
@@ -24,7 +24,6 @@ fs.copyFileSync('src/android/VideoPlugin.java', `${java}/video/VideoPlugin.java`
 const gradle = 'android/app/build.gradle';
 fs.writeFileSync(gradle, fs.readFileSync(gradle, 'utf8').replace(/dependencies\s*\{/, '$&\n    implementation "androidx.documentfile:documentfile:1.0.1"\n    implementation "androidx.media3:media3-transformer:1.4.1"\n    implementation "androidx.media3:media3-effect:1.4.1"\n    implementation "androidx.media3:media3-common:1.4.1"'));
 const version = APP_VERSION;
-const [major, minor, patch] = version.split('.').map(Number);
 fs.writeFileSync(gradle, fs.readFileSync(gradle, 'utf8')
   .replace(/versionName ".*?"/, `versionName "${version}"`)
-  .replace(/versionCode \d+/, `versionCode ${major * 10000 + minor * 100 + patch}`));
+  .replace(/versionCode \d+/, `versionCode ${APP_BUILD}`));
