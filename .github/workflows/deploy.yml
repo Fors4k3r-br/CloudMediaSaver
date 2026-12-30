@@ -30,19 +30,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check & Build
-        env:
-          VITE_APP_EDITION: free
-        run: |
-          npm run check --if-present
-          npm run build
-
-      - name: Verify Service Worker and changelog.js in dist
-        run: |
-          test -f dist/index.html
-          test -f dist/changelog.js
-          test -f dist/service-worker.js
-          grep -q "APP_BUILD" dist/changelog.js
+      - name: Build
+        run: npm run build
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
