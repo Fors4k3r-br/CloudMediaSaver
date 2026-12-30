@@ -98,6 +98,8 @@ $('sync').onclick = async () => {
   for (const folder of folders.folders) {
     try {
       const { files } = await saf.listFiles({ treeUri: folder.uri, recursive: folder.includeSubdirectories });
+      const videos = files.filter(f => f.mimeType.startsWith('video/')).length;
+      log(`${folder.name}: ${files.length - videos} foto(s) e ${videos} vídeo(s) encontrados`);
       for (const info of files) {
         if (!/^(image|video)\//.test(info.mimeType) || !folders.shouldProcessEntry(folder, info.relativePath)) continue;
         if (cancelled) break;

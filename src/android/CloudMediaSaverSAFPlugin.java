@@ -455,7 +455,8 @@ public class CloudMediaSaverSAFPlugin extends Plugin {
         String lower = name.toLowerCase(java.util.Locale.ROOT);
         return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png")
             || lower.endsWith(".heic") || lower.endsWith(".heif") || lower.endsWith(".tif")
-            || lower.endsWith(".tiff") || lower.endsWith(".webp");
+            || lower.endsWith(".tiff") || lower.endsWith(".webp")
+            || lower.matches(".*\\.(mp4|mov|m4v|3gp|mkv|webm|avi)$");
     }
 
     @PluginMethod
