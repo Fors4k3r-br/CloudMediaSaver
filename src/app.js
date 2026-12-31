@@ -1,3 +1,4 @@
+import { createConflictPolicy } from './conflictPolicy.js';
 import { APP_VERSION, APP_BUILD } from '../changelog.js';
 import { registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
@@ -694,13 +695,8 @@ function renderFolders() {
         renderFolders();
       };
       const configure = button('', () => edit(pair));
-      configure.className = 'divider item';
       configure.disabled = !!current;
-      configure.append(
-        icon('settings'),
-        toggle.checked ? qualityLabel(quality(pair)) : 'Backup desativado',
-        icon('next'),
-      );
+      cardAction(configure, 'settings', toggle.checked ? qualityLabel(quality(pair)) : 'Backup desativado');
       const now = button('Sincronizar', () => run([pair]));
       now.disabled = !!current;
       now.prepend(icon('sync'));
@@ -818,10 +814,17 @@ $('apply').onclick = () => {
   $('everyFolder').disabled = !!current;
   $('applyScope').showModal();
 };
+function cardAction(control, symbol, text) {
+  control.className = 'divider item';
+  control.replaceChildren(icon(symbol), el('span', { textContent: text }), icon('next'));
+}
 function showQuality(profile) {
-  const [photo, videoLabel] = qualityLabel(profile).split(' • ');
-  $('folderPhoto').textContent = photo;
-  $('folderVideo').textContent = videoLabel;
+  const text = qualityLabel(profile);
+  cardAction($('editQuality'), 'settings', text);
+  $('editQuality').ariaLabel = 'Alterar qualidade. ' + text;
+}
+function showLocal(name) {
+  cardAction($('local'), 'folder', name || 'Escolher pasta do celular');
 }
 function saveScope(all) {
   if (all && current) return;
@@ -841,18 +844,26 @@ function saveScope(all) {
 }
 $('newOnly').onclick = () => saveScope(false);
 $('everyFolder').onclick = () => saveScope(true);
-function resolveConflict(path, remote) {
+function askConflict(path, remote) {
   const dialog = $('collision');
+  const checkbox = $('applyAll');
+  checkbox.checked = false;
   $('remoteName').textContent = path;
   $('replaceRemote').disabled = !remote.eTag;
   dialog.returnValue = 'cancel';
   return new Promise((resolve) => {
-    dialog.onclose = () => resolve(dialog.returnValue);
+    dialog.onclose = () => {
+      const applyAll = checkbox.checked;
+      checkbox.checked = false;
+      resolve({ action: dialog.returnValue, applyAll });
+    };
     $('retain').onclick = () => dialog.close('keep');
     $('duplicate').onclick = () => dialog.close('copy');
     $('replaceRemote').onclick = () => {
-      if (confirm('Substituir ' + path + ' no OneDrive? A versão anterior será sobrescrita.'))
-        dialog.close('replace');
+      const question = checkbox.checked
+        ? 'Substituir este arquivo e todos os próximos conflitos deste backup no OneDrive? As versões anteriores serão sobrescritas em todas as pastas e contas deste backup, sem nova confirmação.'
+        : 'Substituir ' + path + ' no OneDrive? A versão anterior será sobrescrita.';
+      if (confirm(question)) dialog.close('replace');
     };
     dialog.showModal();
   });
@@ -866,7 +877,7 @@ function edit(pair) {
   for (const key of ['name', 'remote', 'filter', 'method']) $(key).value = draft[key] ?? '';
   if (draft.accountId) $('account').value = draft.accountId;
   for (const key of ['includeSubdirectories', 'skipHidden']) $(key).checked = draft[key];
-  $('local').textContent = draft.localName || 'Escolher pasta do celular';
+  showLocal(draft.localName);
   $('editor').showModal();
 }
 $('add').onclick = () =>
@@ -888,7 +899,7 @@ $('local').onclick = async () => {
     const picked = await saf.pickDirectory();
     if (!picked?.uri) return;
     Object.assign(draft, { uri: picked.uri, localName: picked.name });
-    $('local').textContent = picked.name;
+    showLocal(picked.name);
     $('name').value ||= picked.name;
     $('remote').value ||= `CloudMediaSaver/${picked.name}`;
   } catch (error) {
@@ -944,7 +955,7 @@ function login() {
 }
 $('login').onclick = login;
 video.addListener('progress', (e) => step({ stage: `Comprimindo vídeo: ${e.percent}%` })).catch(() => {});
-async function syncFile(pair, info, dedup) {
+async function syncFile(pair, info, dedup, resolveConflict) {
   const profile = quality(pair);
   await checkpoint();
   const isVideo = info.mimeType.startsWith('video/');
@@ -1096,6 +1107,7 @@ $('sync').onclick = () =>
 async function run(pairs) {
   if (current) return;
   if (!pairs.length) return log('Adicione ou ative um par de pastas.');
+  const resolveConflict = createConflictPolicy(askConflict);
   current = { start: Date.now(), end: null, summary: '', files: [], notes: [] };
   $('log').replaceChildren();
   $('sync').disabled = true;
@@ -1144,7 +1156,7 @@ async function run(pairs) {
     for (const { pair, info, dedup } of queue) {
       if (cancelled) break;
       try {
-        await syncFile(pair, info, dedup);
+        await syncFile(pair, info, dedup, resolveConflict);
       } catch (error) {
         if (cancelled) break;
         total.errors++;

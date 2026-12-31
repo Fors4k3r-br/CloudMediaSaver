@@ -21,3 +21,9 @@ Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 - JPEG: corrige dimensões EXIF existentes, preserva APP4 e mantém o bloco SEF Samsung com Image_UTC_Data quando contém somente registros reconhecidos. Formatos proprietários diferentes não têm garantia de preservação. Os detalhes do histórico registram a decisão de compressão nos novos envios.
 - Vídeos com lado menor acima de 1080 px usam Lanczos para caber em Full HD, H.264 com alvo de 12 a 24 Mbps conforme FPS médio. Sem dados suficientes, o alvo é 12 Mbps. O codificador do aparelho pode ajustar os parâmetros. Em caso de falha ou ausência de economia, o envio usa o original.
 - Teste Android sugerido: use Envio apenas em uma pasta de teste, com vídeo 4K de grades ou linhas diagonais em movimento. Compare o original e os resultados das duas versões no mesmo quadro e escala, conferindo também rotação, duração, áudio e tamanho. Confira o histórico para distinguir vídeo convertido de original mantido.
+
+## 0.4.18 (build 22)
+
+Os seletores de pasta e de qualidade seguem o padrão do card de pastas. Fotos e vídeos compartilham um único botão.
+
+Em um conflito, “Aplicar a todos” começa desmarcado. Ao marcar, a decisão vale para o conflito atual e os próximos de todas as pastas e contas desta execução. A substituição pede uma confirmação explícita para o lote. Arquivos sem eTag não são substituídos automaticamente. A decisão em lote não é gravada e o backup seguinte começa sem uma regra automática. O histórico de arquivos já tratados permanece.

@@ -1,8 +1,12 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.17';
-export const APP_BUILD = 21;
+export const APP_VERSION = '0.4.18';
+export const APP_BUILD = 22;
 
 export const CHANGELOG = [
+  {version:'0.4.18',build:22,date:'2026-12-31',changes:[
+    'Seletores de pasta e qualidade com o mesmo visual do card de pastas.',
+    'Aplicar a todos nos conflitos do backup atual, com confirmação para substituições.'
+  ]},
   {version:'0.4.17',build:21,date:'2026-12-31',changes:[
     'Botão Alterar qualidade e escolha entre novas pastas ou todas as pastas.',
     'Vídeos Full HD com filtro Lanczos e bitrate adaptado ao FPS.',
