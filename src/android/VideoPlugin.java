@@ -7,6 +7,7 @@ import android.provider.MediaStore;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.effect.LanczosResample;
@@ -35,6 +36,23 @@ public class VideoPlugin extends Plugin {
         }
     }
 
+    // Somente no Otimizado. Sem audioNeedsEncoding o Media3 pode copiar o AAC original.
+    private static Codec.EncoderFactory optimizedEncoder(Codec.EncoderFactory delegate) {
+        return new Codec.EncoderFactory() {
+            @Override public boolean audioNeedsEncoding() { return true; }
+            @Override public boolean videoNeedsEncoding() { return true; }
+
+            @Override public Codec createForAudioEncoding(Format format) throws ExportException {
+                return delegate.createForAudioEncoding(format.buildUpon()
+                        .setAverageBitrate(128000).setPeakBitrate(Format.NO_VALUE).build());
+            }
+
+            @Override public Codec createForVideoEncoding(Format format) throws ExportException {
+                return delegate.createForVideoEncoding(format);
+            }
+        };
+    }
+
     @PluginMethod
     public void compress(PluginCall call) {
         main.post(() -> {
@@ -44,11 +62,20 @@ public class VideoPlugin extends Plugin {
                 Uri input = original(Uri.parse(call.getString("uri")));
                 MediaMetadataRetriever meta = new MediaMetadataRetriever();
                 int w, h, rotation;
+                int height = call.getInt("height", 1080);
+                int mbps = call.getInt("mbps", 12);
+                boolean optimized = call.getInt("audioKbps", 0) == 128;
+                if ((height != 480 && height != 720 && height != 1080 && height != 1440 && height != 2160)
+                        || mbps < 1 || mbps > 100) throw new IllegalArgumentException("Perfil inválido");
+                long inputRate = 0;
                 float fps = 30f;
                 try {
                     meta.setDataSource(getContext(), input);
                     w = Integer.parseInt(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
                     h = Integer.parseInt(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+                    try {
+                        inputRate = Long.parseLong(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE));
+                    } catch (NumberFormatException ignored) { }
                     String r = meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
                     rotation = r == null ? 0 : Integer.parseInt(r);
                     if (Build.VERSION.SDK_INT >= 28) {
@@ -59,11 +86,18 @@ public class VideoPlugin extends Plugin {
                         } catch (NumberFormatException ignored) { /* FPS desconhecido */ }
                     }
                 } finally { meta.release(); }
-                if (Math.min(w, h) <= 1080) { call.resolve(new JSObject().put("skipped", true)); return; }
+                int width = height == 480 ? 854 : height == 1440 ? 2560 : height * 16 / 9;
+                int bitrate = Math.round(mbps * 1000000f * Math.max(1f, Math.min(2f, fps / 30f)));
+                int longer = Math.max(w, h), shorter = Math.min(w, h);
+                boolean downscale = longer > width || shorter > height;
+                if (!downscale && (inputRate == 0 || inputRate <= bitrate)) {
+                    call.resolve(new JSObject().put("skipped", true));
+                    return;
+                }
+                // Respeitar a orientação de exibição e nunca ampliar a fonte.
                 boolean portrait = (rotation % 180 == 0) ? h > w : w > h;
-                // Reamostragem nas duas direções antes da codificação, sem alterar o FPS.
-                LanczosResample resize = LanczosResample.scaleToFit(portrait ? 1080 : 1920, portrait ? 1920 : 1080);
-                int bitrate = Math.round(12000000f * Math.max(1f, Math.min(2f, fps / 30f)));
+                int x = Math.min(width, longer), y = Math.min(height, shorter);
+                LanczosResample resize = LanczosResample.scaleToFit(portrait ? y : x, portrait ? x : y);
                 VideoEncoderSettings settings = new VideoEncoderSettings.Builder().setBitrate(bitrate).build();
                 DefaultEncoderFactory encoder = new DefaultEncoderFactory.Builder(getContext())
                     .setRequestedVideoEncoderSettings(settings).build();
@@ -72,10 +106,11 @@ public class VideoPlugin extends Plugin {
                     .setEffects(new Effects(ImmutableList.of(),
                         ImmutableList.of(resize)))
                     .build();
-                transformer = new Transformer.Builder(getContext())
-                    .setEncoderFactory(encoder)
-                    .setVideoMimeType(MimeTypes.VIDEO_H264)
-                    .addListener(new Transformer.Listener() {
+                Transformer.Builder builder = new Transformer.Builder(getContext())
+                    .setEncoderFactory(optimized ? optimizedEncoder(encoder) : encoder)
+                    .setVideoMimeType(MimeTypes.VIDEO_H264);
+                if (optimized) builder.setAudioMimeType(MimeTypes.AUDIO_AAC);
+                transformer = builder.addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition c, ExportResult result) {
                             if (pending != call) return;
                             PluginCall done = finish();

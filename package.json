@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "node scripts/version.mjs && node scripts/test.mjs && node scripts/folders.mjs && node scripts/quality.mjs && node scripts/conflicts.mjs && vite build"
+    "check": "node scripts/version.mjs && node scripts/test.mjs && node scripts/folders.mjs && node scripts/quality.mjs && node scripts/conflicts.mjs && node scripts/video.mjs && vite build"
   },
   "dependencies": {
     "@capacitor/app": "7.1.2",

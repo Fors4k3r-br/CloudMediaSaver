@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { limits, quality, qualityLabel } from '../src/quality.js';
 assert.deepEqual(quality({ saver: false }), { photo: 'original', video: 'original' });
 assert.deepEqual(limits(quality({ saver: true })), { mp: 16, jpeg: 85 });
-assert.equal(quality({ saver: true }).video, 'hd');
+assert.equal(quality({ saver: true }).video, 'balanced');
 assert.deepEqual(limits({ photo: 'balanced' }), { mp: 16, jpeg: 90 });
 assert.deepEqual(limits({ photo: 'high' }), { mp: 24, jpeg: 95 });
 assert.deepEqual(limits({ photo: 'economy' }), { mp: 12, jpeg: 85 });

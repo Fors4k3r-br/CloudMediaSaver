@@ -139,6 +139,30 @@
         <label>Resolução máxima (MP)<input id="mp" type="number" min="1" max="64" /></label
         ><label>Qualidade JPEG (%)<input id="jpeg" type="number" min="1" max="100" /></label>
       </div>
+      <div id="customVideo" hidden>
+        <label
+          >Resolução máxima<select id="videoHeight">
+            <option value="480">480p</option>
+            <option value="720">720p • HD</option>
+            <option value="1080">1080p • Full HD</option>
+            <option value="1440">1440p</option>
+            <option value="2160">2160p • 4K</option>
+          </select></label
+        >
+        <label
+          >Taxa de bits a 30 FPS (Mbps)<input
+            id="videoMbps"
+            type="number"
+            min="1"
+            max="100"
+            step="1"
+            required
+        /></label>
+      </div>
+      <p id="videoHint" hidden>
+        Taxas de referência a 30 FPS. Acima de 30 FPS, o app ajusta a taxa até o dobro. O original é mantido
+        se não houver economia.
+      </p>
       <button id="other" class="card item"></button
       ><button id="apply" class="primary">Salvar alterações</button>
     </dialog>

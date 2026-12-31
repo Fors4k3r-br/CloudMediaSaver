@@ -1,8 +1,17 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.18';
-export const APP_BUILD = 22;
+export const APP_VERSION = '0.4.20';
+export const APP_BUILD = 24;
 
 export const CHANGELOG = [
+  {version:'0.4.20',build:24,date:'2026-12-31',changes:[
+    'Perfil Otimizado para vídeos até Full HD com 5 a 10 Mbps e áudio AAC a 128 kbps.',
+    'Mantidos os parâmetros e o histórico de duplicados do Equilibrado.'
+  ]},
+  {version:'0.4.19',build:23,date:'2026-12-31',changes:[
+    'Restauração de datas de criação e modificação no MP4 e nas faixas de áudio e vídeo.',
+    'Preservação de localização e metadados Samsung compatíveis, com validação antes do envio.',
+    'Perfis de vídeo Original, Alta qualidade, Equilibrado, Econômico e Personalizado.'
+  ]},
   {version:'0.4.18',build:22,date:'2026-12-31',changes:[
     'Seletores de pasta e qualidade com o mesmo visual do card de pastas.',
     'Aplicar a todos nos conflitos do backup atual, com confirmação para substituições.'

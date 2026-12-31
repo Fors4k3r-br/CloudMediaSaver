@@ -27,3 +27,18 @@ Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 Os seletores de pasta e de qualidade seguem o padrão do card de pastas. Fotos e vídeos compartilham um único botão.
 
 Em um conflito, “Aplicar a todos” começa desmarcado. Ao marcar, a decisão vale para o conflito atual e os próximos de todas as pastas e contas desta execução. A substituição pede uma confirmação explícita para o lote. Arquivos sem eTag não são substituídos automaticamente. A decisão em lote não é gravada e o backup seguinte começa sem uma regra automática. O histórico de arquivos já tratados permanece.
+
+## 0.4.19 (build 23)
+
+- Menu → Qualidade do backup → Vídeos. Original mantém os bytes. Alta qualidade usa até 2160p a 35 Mbps, Equilibrado até 1080p a 12 Mbps, Econômico até 720p a 6 Mbps. Personalizado permite 480p, 720p, 1080p, 1440p ou 2160p e 1 a 100 Mbps. Os valores são alvos a 30 FPS, com fator de 1 a 2 conforme o FPS médio. O hardware pode ajustar a taxa. Sem ampliação. O antigo perfil hd corresponde a Equilibrado.
+- Em MP4 compatível, a restauração copia os campos de criação e modificação de mvhd, tkhd e mdhd em UTC. Identifica faixas pelo tipo e pela ordem dentro de cada tipo, mantendo o conteúdo de mídia do arquivo convertido. Preserva a localização ©xyz e o bloco mdta de origem quando contém as chaves reconhecidas, inclusive fuso Samsung. O aplicativo não calcula datas a partir do nome.
+- Se o arquivo não tiver data válida no cabeçalho do filme, for incompatível, fragmentado ou tiver moov maior que 32 MiB, o app usa o original. Se a conversão não economizar espaço, também usa o original. O destino recebe o lastModified local como antes.
+- A atualização não edita a nuvem retroativamente. A nova versão da chave de vídeos comprimidos permite processar novamente a partir do original. Para validar sem substituir backups anteriores, configure uma pasta de teste vazia no OneDrive e use Envio apenas. Compare Tirada em, Modificado e localização com os dados originais.
+
+## 0.4.20 (build 24)
+
+Selecione Otimizado em Menu → Qualidade do backup → Vídeos ou na configuração de uma pasta. Nenhuma preferência existente é alterada na atualização.
+
+- Otimizado usa H.264 até Full HD com alvo de 5 Mbps a 30 FPS e 10 Mbps a 60 FPS. Quando há conversão e faixa de áudio, o perfil solicita AAC a 128 kbps. Os valores efetivos dependem do codificador do aparelho.
+- Equilibrado mantém a configuração anterior de 12 a 24 Mbps e o fluxo de áudio anterior. O índice distingue o Otimizado do Personalizado com a mesma resolução e taxa de vídeo.
+- Continuam valendo a validação de datas e a retenção do arquivo original quando não há economia. Para comparar os perfis, use pastas de destino diferentes no OneDrive e o método Envio apenas.

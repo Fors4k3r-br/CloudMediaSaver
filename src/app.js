@@ -3,6 +3,7 @@ import { APP_VERSION, APP_BUILD } from '../changelog.js';
 import { registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { compressPhoto } from './compress.js';
+import { restoreVideoDates } from './mp4Dates.js';
 import { video, source } from './video.js';
 import { DedupStore } from './dedupStore.js';
 import { FolderManager } from './folderManager.js';
@@ -57,7 +58,17 @@ import {
   Play,
   SlidersHorizontal,
 } from 'lucide';
-import { quality, profiles, limits, qualityLabel, videoOptions, variant } from './quality.js';
+import {
+  quality,
+  profiles,
+  limits,
+  qualityLabel,
+  videoOptions,
+  variant,
+  videoLimits,
+  videoLabel,
+  normalizeQuality,
+} from './quality.js';
 const icons = {
   cloud: Cloud,
   phone: Smartphone,
@@ -746,7 +757,9 @@ function renderFolders() {
 let q, field, forFolder;
 function config(folder) {
   forFolder = folder;
-  q = folder ? quality(draft) : defaults();
+  q = folder ? quality(draft) : normalizeQuality(defaults());
+  $('videoHeight').value = q.videoHeight || 1080;
+  $('videoMbps').value = q.videoMbps || 12;
   field = 'photo';
   $('scope').textContent = folder
     ? 'Para novos envios desta pasta'
@@ -760,6 +773,8 @@ function renderOptions() {
   const photos = field === 'photo';
   $('qPhoto').classList.toggle('primary', photos);
   $('qVideo').classList.toggle('primary', !photos);
+  $('customVideo').hidden = photos || q.video !== 'custom';
+  $('videoHint').hidden = photos || q.video === 'original';
   $('custom').hidden = !photos || q.photo !== 'custom';
   $('options').replaceChildren(
     ...Object.entries(photos ? profiles : videoOptions).map(([id, [name, hint]]) => {
@@ -800,6 +815,15 @@ $('apply').onclick = () => {
       }
       q[id] = Number($(id).value);
     }
+  }
+  if (q.video === 'custom') {
+    if (!$('videoMbps').checkValidity()) {
+      $('qVideo').click();
+      $('videoMbps').reportValidity();
+      return;
+    }
+    q.videoHeight = Number($('videoHeight').value);
+    q.videoMbps = Number($('videoMbps').value);
   }
   if (forFolder) {
     draft.quality = q;
@@ -991,23 +1015,32 @@ async function syncFile(pair, info, dedup, resolveConflict) {
     replace = null;
   try {
     if (isVideo) {
-      if (profile.video === 'hd') {
+      const target = videoLimits(profile);
+      const original = source(info.uri, info.size);
+      blob = original;
+      if (target) {
         step({ stage: 'Comprimindo vídeo' });
         try {
-          small = await video.compress({ uri: info.uri });
+          small = await video.compress({ uri: info.uri, ...target });
+          await checkpoint();
+          reason = small.skipped
+            ? 'Original mantido • dentro dos limites do perfil'
+            : 'Original mantido • sem economia de espaço';
+          if (small.uri && small.size > 0 && small.size < info.size) {
+            step({ stage: 'Restaurando datas e verificando metadados' });
+            const fixed = await restoreVideoDates(original, source(small.uri, small.size), checkpoint);
+            if (fixed.size < info.size) {
+              blob = fixed;
+              path = mp4;
+              reason = videoLabel(profile) + ' • Datas MP4 verificadas';
+            }
+          }
         } catch (error) {
+          if (cancelled) return;
           reason = 'Original mantido por falha na conversão';
-          if (!cancelled) log(`${info.relativePath}: enviando original (${error.message})`);
+          log(info.relativePath + ' • Enviando original. ' + error.message);
         }
       }
-      if (cancelled) return;
-      const use = small?.uri && small.size > 0 && small.size < info.size;
-      if (use) {
-        path = mp4;
-        reason = 'Vídeo reduzido • Lanczos';
-      } else if (small?.skipped) reason = 'Original mantido • dentro do limite de resolução';
-      else if (small?.uri) reason = 'Original mantido • sem economia de espaço';
-      blob = source(use ? small.uri : info.uri, use ? small.size : info.size);
     } else {
       if (profile.photo === 'original') blob = file;
       else if (file.type !== 'image/jpeg') {

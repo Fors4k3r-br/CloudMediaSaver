@@ -6,9 +6,9 @@ export const profiles = {
   custom: ['Personalizado', 'Definir resolução e qualidade'],
 };
 export function quality(pair) {
-  if (pair.quality) return { ...pair.quality };
+  if (pair.quality) return normalizeQuality(pair.quality);
   return pair.saver
-    ? { photo: 'custom', mp: 16, jpeg: 85, video: 'hd' }
+    ? { photo: 'custom', mp: 16, jpeg: 85, video: 'balanced' }
     : { photo: 'original', video: 'original' };
 }
 export function limits(q) {
@@ -17,19 +17,46 @@ export function limits(q) {
 }
 export const videoOptions = {
   original: ['Original', 'Sem recompressão'],
-  hd: ['Economia de espaço', 'Reduzir vídeos maiores para Full HD'],
+  high: ['Alta qualidade', 'Até 4K • 35 Mbps', 2160, 35],
+  balanced: ['Equilibrado', 'Até Full HD • 12 Mbps', 1080, 12],
+  optimized: ['Otimizado', 'Full HD • 5 Mbps • AAC 128 kbps', 1080, 5],
+  economy: ['Econômico', 'Até HD • 6 Mbps', 720, 6],
+  custom: ['Personalizado', 'Definir resolução e taxa de bits'],
 };
+export function normalizeQuality(q) {
+  return {
+    ...q,
+    video: q.video === 'hd' ? 'balanced' : Object.hasOwn(videoOptions, q.video) ? q.video : 'original',
+  };
+}
+export function videoLimits(profile) {
+  const q = normalizeQuality(profile);
+  if (q.video === 'original') return null;
+  const [, , height = q.videoHeight, mbps = q.videoMbps] = videoOptions[q.video];
+  if (![480, 720, 1080, 1440, 2160].includes(height) || !Number.isInteger(mbps) || mbps < 1 || mbps > 100)
+    throw new Error('Perfil de vídeo inválido');
+  if (q.video === 'optimized') return { height, mbps, audioKbps: 128 };
+  return { height, mbps };
+}
+export function videoLabel(profile) {
+  const q = normalizeQuality(profile);
+  return q.video === 'custom' ? q.videoHeight + 'p / ' + q.videoMbps + ' Mbps' : videoOptions[q.video][0];
+}
 export function qualityLabel(q) {
   return (
     'Fotos · ' +
     (q.photo === 'custom' ? q.mp + ' MP / ' + q.jpeg + '%' : profiles[q.photo][0]) +
     ' • Vídeos · ' +
-    (q.video === 'original' ? 'Original' : '1080p')
+    videoLabel(q)
   );
 }
 
 export function variant(profile, mime) {
-  if (mime.startsWith('video/')) return profile.video === 'hd' ? 'hd-lanczos-v1' : 'original';
+  if (mime.startsWith('video/')) {
+    const target = videoLimits(profile);
+    if (target?.audioKbps) return 'mp4-dates-v2-optimized-' + target.height + '-' + target.mbps + '-aac' + target.audioKbps;
+    return target ? 'mp4-dates-v2-' + target.height + '-' + target.mbps : 'original';
+  }
   if (mime !== 'image/jpeg' || profile.photo === 'original') return 'original';
   const { mp, jpeg } = limits(profile);
   return 'jpeg-v2-' + mp + '-' + jpeg;
