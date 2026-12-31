@@ -56,7 +56,7 @@ import {
   Play,
   SlidersHorizontal,
 } from 'lucide';
-import { quality, profiles, limits, qualityLabel, videoOptions } from './quality.js';
+import { quality, profiles, limits, qualityLabel, videoOptions, variant } from './quality.js';
 const icons = {
   cloud: Cloud,
   phone: Smartphone,
@@ -245,6 +245,7 @@ function details(r) {
           {},
           el('strong', { textContent: f.name }),
           el('p', { textContent: `Original ${mb(f.before)} · enviado ${mb(f.after)}` }),
+          el('small', { textContent: f.reason || '' }),
         ),
       ),
     ),
@@ -326,7 +327,11 @@ function menu() {
   );
 }
 App.addListener('backButton', () => {
-  const modal = [...document.querySelectorAll('dialog[open]')].pop();
+  const modal = $('applyScope').open
+    ? $('applyScope')
+    : $('qualityDlg').open
+      ? $('qualityDlg')
+      : [...document.querySelectorAll('dialog[open]')].pop();
   if (modal) modal.close();
   else if (active === 'history') $('back').click();
   else if (active !== 'home') show('home');
@@ -747,7 +752,9 @@ function config(folder) {
   forFolder = folder;
   q = folder ? quality(draft) : defaults();
   field = 'photo';
-  $('scope').textContent = folder ? 'Para novos envios desta pasta' : 'Padrão para novas pastas';
+  $('scope').textContent = folder
+    ? 'Para novos envios desta pasta'
+    : 'Ao salvar, escolha em quais pastas aplicar.';
   $('mp').value = q.mp || 16;
   $('jpeg').value = q.jpeg || 85;
   renderOptions();
@@ -800,14 +807,60 @@ $('apply').onclick = () => {
   }
   if (forFolder) {
     draft.quality = q;
-    $('editQuality').textContent = qualityLabel(q);
-  } else localStorage.cmsDefaults = JSON.stringify(q);
-  $('qualityDlg').close();
+    showQuality(q);
+    $('qualityDlg').close();
+    return;
+  }
+  $('chosen').textContent = qualityLabel(q);
+  $('existingHint').textContent = current
+    ? 'Aguarde o término do backup.'
+    : 'Atualiza os perfis de fotos e vídeos. Não inicia o backup.';
+  $('everyFolder').disabled = !!current;
+  $('applyScope').showModal();
 };
+function showQuality(profile) {
+  const [photo, videoLabel] = qualityLabel(profile).split(' • ');
+  $('folderPhoto').textContent = photo;
+  $('folderVideo').textContent = videoLabel;
+}
+function saveScope(all) {
+  if (all && current) return;
+  const old = localStorage.getItem('cmsDefaults');
+  try {
+    localStorage.setItem('cmsDefaults', JSON.stringify(q));
+    if (all) folders.setQuality(q);
+  } catch {
+    if (old === null) localStorage.removeItem('cmsDefaults');
+    else localStorage.setItem('cmsDefaults', old);
+    alert('Não foi possível salvar a qualidade. Confira o espaço disponível.');
+    return;
+  }
+  $('applyScope').close();
+  $('qualityDlg').close();
+  if (active === 'folders') renderFolders();
+}
+$('newOnly').onclick = () => saveScope(false);
+$('everyFolder').onclick = () => saveScope(true);
+function resolveConflict(path, remote) {
+  const dialog = $('collision');
+  $('remoteName').textContent = path;
+  $('replaceRemote').disabled = !remote.eTag;
+  dialog.returnValue = 'cancel';
+  return new Promise((resolve) => {
+    dialog.onclose = () => resolve(dialog.returnValue);
+    $('retain').onclick = () => dialog.close('keep');
+    $('duplicate').onclick = () => dialog.close('copy');
+    $('replaceRemote').onclick = () => {
+      if (confirm('Substituir ' + path + ' no OneDrive? A versão anterior será sobrescrita.'))
+        dialog.close('replace');
+    };
+    dialog.showModal();
+  });
+}
 let draft;
 function edit(pair) {
   draft = { ...pair };
-  $('editQuality').textContent = qualityLabel(quality(pair));
+  showQuality(quality(pair));
   $('delete').hidden = !pair.uri;
   $('account').replaceChildren(...accounts().map((a) => el('option', { value: a.id, textContent: a.email })));
   for (const key of ['name', 'remote', 'filter', 'method']) $(key).value = draft[key] ?? '';
@@ -920,15 +973,11 @@ async function syncFile(pair, info, dedup) {
   }
   await checkpoint();
   step({ stage: 'Conferindo no OneDrive' });
+  key.providerId = JSON.stringify([dedup.providerId, info.relativePath, variant(profile, info.mimeType)]);
   const sentId = dedup.remoteId(key);
-  if (sentId && (await drive.exists(pair.accountId, sentId))) return total.skipped++;
-  const found =
-    (await drive.findUploaded(pair.accountId, path, info.lastModified)) ||
-    (isVideo && (await drive.findUploaded(pair.accountId, mp4, info.lastModified)));
-  if (found) {
-    dedup.markSaved(key, found);
-    return total.skipped++;
-  }
+  if (sentId && (await drive.exists(pair.accountId, sentId, dedup.tag(key)))) return total.skipped++;
+  let reason = 'Original solicitado',
+    replace = null;
   try {
     if (isVideo) {
       if (profile.video === 'hd') {
@@ -936,15 +985,58 @@ async function syncFile(pair, info, dedup) {
         try {
           small = await video.compress({ uri: info.uri });
         } catch (error) {
+          reason = 'Original mantido por falha na conversão';
           if (!cancelled) log(`${info.relativePath}: enviando original (${error.message})`);
         }
       }
       if (cancelled) return;
       const use = small?.uri && small.size > 0 && small.size < info.size;
-      if (use) path = mp4;
+      if (use) {
+        path = mp4;
+        reason = 'Vídeo reduzido • Lanczos';
+      } else if (small?.skipped) reason = 'Original mantido • dentro do limite de resolução';
+      else if (small?.uri) reason = 'Original mantido • sem economia de espaço';
       blob = source(use ? small.uri : info.uri, use ? small.size : info.size);
     } else {
-      blob = profile.photo === 'original' ? file : await compressPhoto(file, limits(profile));
+      if (profile.photo === 'original') blob = file;
+      else if (file.type !== 'image/jpeg') {
+        blob = file;
+        reason = 'Original mantido • formato sem recompressão';
+      } else {
+        blob = await compressPhoto(file, limits(profile));
+        reason =
+          blob === file
+            ? 'Original mantido • sem economia de espaço'
+            : 'JPEG • ' + limits(profile).jpeg + '%';
+      }
+    }
+    await checkpoint();
+    const remote = await drive.findUploaded(pair.accountId, path);
+    await checkpoint();
+    if (remote) {
+      if (!isVideo && remote.size === blob.size && remote.file?.hashes?.sha1Hash) {
+        const digest = await crypto.subtle.digest('SHA-1', await blob.arrayBuffer());
+        const hex = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('');
+        if (hex === remote.file.hashes.sha1Hash.toLowerCase()) {
+          dedup.markSaved(key, remote.id, remote.eTag);
+          return total.skipped++;
+        }
+      }
+      await checkpoint();
+      const action = await resolveConflict(
+        path + ' • Na nuvem: ' + mb(remote.size) + ' • Novo envio: ' + mb(blob.size),
+        remote,
+      );
+      if (action === 'cancel') {
+        $('cancel').click();
+        return;
+      }
+      if (action === 'keep') {
+        if (remote.eTag) dedup.markSaved(key, remote.id, remote.eTag);
+        log(path + ' • Versão existente mantida por escolha do usuário.');
+        return total.skipped++;
+      }
+      if (action === 'replace') replace = remote;
     }
     await checkpoint();
     step({
@@ -954,16 +1046,20 @@ async function syncFile(pair, info, dedup) {
     });
     const item = await drive.uploadFile(pair.accountId, blob, path, info.lastModified, {
       signal: controller.signal,
+      replace,
       checkpoint,
       onBytes: (bytes) => step({ bytes }),
     });
     if (!item.id || item.size !== blob.size) throw new Error('Envio não confirmado pelo OneDrive');
-    dedup.markSaved(key, item.id);
+    if (replace) dedup.forgetRemote(replace.id);
+    if (reason !== 'Original mantido por falha na conversão' && !dedup.markSaved(key, item.id, item.eTag))
+      log('O índice de envios não pôde ser salvo.');
     total.sent++;
     current.files.push({
       name: info.relativePath,
       before: info.size,
       after: blob.size,
+      reason,
       pairId: pair.id,
       thumb: current.files.length < 200 ? await thumb : '',
     });

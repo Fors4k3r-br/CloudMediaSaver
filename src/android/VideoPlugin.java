@@ -9,7 +9,7 @@ import android.os.Looper;
 import android.util.Base64;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
-import androidx.media3.effect.Presentation;
+import androidx.media3.effect.LanczosResample;
 import androidx.media3.transformer.*;
 import com.getcapacitor.*;
 import com.getcapacitor.annotation.CapacitorPlugin;
@@ -40,31 +40,49 @@ public class VideoPlugin extends Plugin {
         main.post(() -> {
             if (pending != null) { call.reject("Já há uma compressão em andamento"); return; }
             try {
+                output = null;
                 Uri input = original(Uri.parse(call.getString("uri")));
                 MediaMetadataRetriever meta = new MediaMetadataRetriever();
                 int w, h, rotation;
+                float fps = 30f;
                 try {
                     meta.setDataSource(getContext(), input);
                     w = Integer.parseInt(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
                     h = Integer.parseInt(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
                     String r = meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
                     rotation = r == null ? 0 : Integer.parseInt(r);
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        try {
+                            long frames = Long.parseLong(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT));
+                            long ms = Long.parseLong(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+                            if (frames > 0 && ms > 0) fps = frames * 1000f / ms;
+                        } catch (NumberFormatException ignored) { /* FPS desconhecido */ }
+                    }
                 } finally { meta.release(); }
                 if (Math.min(w, h) <= 1080) { call.resolve(new JSObject().put("skipped", true)); return; }
                 boolean portrait = (rotation % 180 == 0) ? h > w : w > h;
+                // Reamostragem nas duas direções antes da codificação, sem alterar o FPS.
+                LanczosResample resize = LanczosResample.scaleToFit(portrait ? 1080 : 1920, portrait ? 1920 : 1080);
+                int bitrate = Math.round(12000000f * Math.max(1f, Math.min(2f, fps / 30f)));
+                VideoEncoderSettings settings = new VideoEncoderSettings.Builder().setBitrate(bitrate).build();
+                DefaultEncoderFactory encoder = new DefaultEncoderFactory.Builder(getContext())
+                    .setRequestedVideoEncoderSettings(settings).build();
                 output = File.createTempFile("cps_", ".mp4", getContext().getCacheDir());
                 EditedMediaItem item = new EditedMediaItem.Builder(MediaItem.fromUri(input))
                     .setEffects(new Effects(ImmutableList.of(),
-                        ImmutableList.of(Presentation.createForHeight(portrait ? 1920 : 1080))))
+                        ImmutableList.of(resize)))
                     .build();
                 transformer = new Transformer.Builder(getContext())
+                    .setEncoderFactory(encoder)
                     .setVideoMimeType(MimeTypes.VIDEO_H264)
                     .addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition c, ExportResult result) {
+                            if (pending != call) return;
                             PluginCall done = finish();
                             done.resolve(new JSObject().put("uri", Uri.fromFile(output).toString()).put("size", output.length()));
                         }
                         @Override public void onError(Composition c, ExportResult result, ExportException e) {
+                            if (pending != call) return;
                             output.delete();
                             finish().reject("Falha na compressão: " + e.getMessage());
                         }
@@ -75,6 +93,7 @@ public class VideoPlugin extends Plugin {
                 report();
             } catch (Exception e) {
                 pending = null;
+                if (output != null) output.delete();
                 call.reject("Não foi possível comprimir: " + e.getMessage());
             }
         });

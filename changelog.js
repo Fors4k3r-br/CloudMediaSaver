@@ -1,8 +1,14 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.16';
-export const APP_BUILD = 20;
+export const APP_VERSION = '0.4.17';
+export const APP_BUILD = 21;
 
 export const CHANGELOG = [
+  {version:'0.4.17',build:21,date:'2026-12-31',changes:[
+    'Botão Alterar qualidade e escolha entre novas pastas ou todas as pastas.',
+    'Vídeos Full HD com filtro Lanczos e bitrate adaptado ao FPS.',
+    'Dimensões EXIF corrigidas e preservação de APP4 e dados Samsung compatíveis.',
+    'Conferência de qualidade nos envios e motivo da manutenção do original no histórico.'
+  ]},
   {version:'0.4.16',build:20,date:'2026-12-30',changes:[
     'Nova navegação com Início, Fotos, Pastas, Nuvens e Menu.',
     'Progresso compacto durante a navegação e pausa entre blocos.',

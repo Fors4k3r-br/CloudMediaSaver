@@ -58,10 +58,14 @@ async function access(id) {
 
 const DRIVE = 'https://graph.microsoft.com/v1.0/me/drive';
 const encode = (path) => path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
-const graph = (token, url, body) =>
+const graph = (token, url, body, tag) =>
   fetch(url, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...(tag ? { 'If-Match': tag } : {}),
+    },
     body: JSON.stringify(body),
   });
 
@@ -144,36 +148,40 @@ export const onedriveProvider = {
   },
 
   /** Confirma que o item enviado continua no OneDrive (fora da lixeira). */
-  async exists(account, id) {
-    const res = await fetch(`${DRIVE}/items/${encodeURIComponent(id)}?$select=id,deleted`, {
+  async exists(account, id, tag) {
+    const res = await fetch(`${DRIVE}/items/${encodeURIComponent(id)}?$select=id,deleted,eTag`, {
       headers: { Authorization: `Bearer ${await access(account)}` },
     });
     if (res.status === 404) return false;
     if (!res.ok) throw await failure('Não foi possível consultar o OneDrive', res);
-    return !(await res.json()).deleted;
+    const remote = await res.json();
+    return !remote.deleted && (!tag || remote.eTag === tag);
   },
 
-  /** Item no mesmo caminho e com a mesma data, ou null. */
-  async findUploaded(account, path, lastModified) {
-    const res = await fetch(`${DRIVE}/root:/${encode(path)}?$select=id,fileSystemInfo`, {
+  /** Colisão de caminho não comprova que o conteúdo seja o mesmo. */
+  async findUploaded(account, path) {
+    const res = await fetch(`${DRIVE}/root:/${encode(path)}?$select=id,eTag,size,file`, {
       headers: { Authorization: `Bearer ${await access(account)}` },
     });
     if (res.status === 404) return null;
     if (!res.ok) throw await failure('Não foi possível consultar o OneDrive', res);
     const item = await res.json();
-    const remote = Date.parse(item.fileSystemInfo?.lastModifiedDateTime);
-    return lastModified && Math.abs(remote - lastModified) < 2000 ? item.id : null;
+    if (!item.file) throw new Error('O destino já contém uma pasta com esse nome.');
+    return item;
   },
 
   /** Retorna o item criado ({ id, size }). */
-  async uploadFile(account, blob, path, lastModified, { signal, checkpoint, onBytes } = {}) {
+  async uploadFile(account, blob, path, lastModified, { signal, checkpoint, onBytes, replace } = {}) {
     if (!blob.size) throw new Error('Arquivo vazio');
     const token = await access(account);
-    const item = { '@microsoft.graph.conflictBehavior': 'rename' };
+    if (replace && (!replace.id || !replace.eTag)) throw new Error('Versão remota não confirmada.');
+    const item = { '@microsoft.graph.conflictBehavior': replace ? 'replace' : 'rename' };
     if (lastModified) item.fileSystemInfo = { lastModifiedDateTime: new Date(lastModified).toISOString() };
-    const url = `${DRIVE}/root:/${encode(path)}:/createUploadSession`;
-    let start = await graph(token, url, { item });
-    if (start.status === 404) {
+    const url = replace
+      ? `${DRIVE}/items/${encodeURIComponent(replace.id)}/createUploadSession`
+      : `${DRIVE}/root:/${encode(path)}:/createUploadSession`;
+    let start = await graph(token, url, { item }, replace?.eTag);
+    if (!replace && start.status === 404) {
       await createFolders(token, path.split('/').filter(Boolean).slice(0, -1));
       start = await graph(token, url, { item });
     }

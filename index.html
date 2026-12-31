@@ -161,7 +161,12 @@
       <label><input id="includeSubdirectories" type="checkbox" /> Incluir subpastas</label
       ><label><input id="skipHidden" type="checkbox" /> Ignorar arquivos ocultos</label>
       <label>Filtro por nome (ex.: *.jpg, VID_*)<input id="filter" /></label
-      ><button id="editQuality"></button>
+      ><button type="button" id="editQuality" data-icon="settings">
+        <span
+          ><strong>Alterar qualidade</strong><small id="folderPhoto"></small><small id="folderVideo"></small
+        ></span>
+        <span data-icon="next"></span>
+      </button>
       <div class="actions">
         <button id="close">Cancelar</button><button class="primary" id="save">Salvar</button>
       </div>
@@ -171,6 +176,26 @@
       <h3>Detalhes</h3>
       <ul id="files"></ul>
       <button id="detail-close">Fechar</button>
+    </dialog>
+    <dialog id="applyScope" aria-labelledby="scopeTitle">
+      <h2 id="scopeTitle">Onde aplicar a qualidade?</h2>
+      <p id="chosen"></p>
+      <button id="newOnly" class="scopeChoice" data-icon="folder">
+        <span>Aplicar somente às novas pastas<small>Manter as configurações atuais.</small></span>
+      </button>
+      <button id="everyFolder" class="scopeChoice" data-icon="sync">
+        <span>Aplicar também às pastas existentes<small id="existingHint"></small></span>
+      </button>
+      <button data-close>Cancelar</button>
+    </dialog>
+    <dialog id="collision" aria-labelledby="collisionTitle">
+      <h2 id="collisionTitle">Arquivo já existente</h2>
+      <p id="remoteName"></p>
+      <p>O OneDrive já tem uma versão deste arquivo. Como deseja continuar?</p>
+      <button id="retain" class="scopeChoice">Manter a versão existente</button>
+      <button id="duplicate" class="scopeChoice">Enviar uma nova cópia</button>
+      <button id="replaceRemote" class="scopeChoice">Substituir no OneDrive</button>
+      <button data-close>Cancelar backup</button>
     </dialog>
     <script type="module" src="./src/app.js"></script>
   </body>

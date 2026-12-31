@@ -27,3 +27,10 @@ export function qualityLabel(q) {
     (q.video === 'original' ? 'Original' : '1080p')
   );
 }
+
+export function variant(profile, mime) {
+  if (mime.startsWith('video/')) return profile.video === 'hd' ? 'hd-lanczos-v1' : 'original';
+  if (mime !== 'image/jpeg' || profile.photo === 'original') return 'original';
+  const { mp, jpeg } = limits(profile);
+  return 'jpeg-v2-' + mp + '-' + jpeg;
+}

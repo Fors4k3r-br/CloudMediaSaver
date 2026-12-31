@@ -12,7 +12,7 @@ export class DedupStore {
   /** SHA-256 em hexadecimal de um Blob/File (lê o arquivo inteiro na memória). */
   static async computeHash(blob) {
     const digest = await globalThis.crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
-    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
   }
 
   /**
@@ -38,7 +38,9 @@ export class DedupStore {
         const parsed = raw ? JSON.parse(raw) : {};
         this.#index = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
       }
-    } catch { /* indisponível ou corrompido: segue com o índice em memória */ }
+    } catch {
+      /* indisponível ou corrompido: segue com o índice em memória */
+    }
     return this.#index;
   }
 
@@ -46,14 +48,24 @@ export class DedupStore {
     return this.#load()[this.keyFor(entry)]?.remoteId ?? null;
   }
 
+  tag(entry) {
+    return this.#load()[this.keyFor(entry)]?.tag;
+  }
+  forgetRemote(id) {
+    const data = this.#load();
+    for (const key of Object.keys(data)) if (data[key].remoteId === id) delete data[key];
+    try {
+      this.storage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {}
+  }
   has(entry) {
     return Object.hasOwn(this.#load(), this.keyFor(entry));
   }
 
   /** Chame somente após o upload confirmado. Retorna false se não foi possível persistir. */
-  markSaved(entry, remoteId) {
+  markSaved(entry, remoteId, tag) {
     const key = this.keyFor(entry);
-    this.#load()[key] = { remoteId: remoteId ?? null, savedAt: new Date().toISOString() };
+    this.#load()[key] = { tag, remoteId: remoteId ?? null, savedAt: new Date().toISOString() };
     try {
       const raw = JSON.stringify(this.#index);
       this.storage.setItem(STORAGE_KEY, raw);
