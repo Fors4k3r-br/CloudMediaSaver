@@ -1,8 +1,14 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.20';
-export const APP_BUILD = 24;
+export const APP_VERSION = '0.4.21';
+export const APP_BUILD = 25;
 
 export const CHANGELOG = [
+  {version:'0.4.21',build:25,date:'2026-12-31',changes:[
+    'Vídeo Econômico em HD com AAC a 96 kbps, ajuste de sincronismo AAC no Otimizado e áudio configurável no Personalizado.',
+    'Toque no nome para editar a pasta. A lixeira remove o vínculo após confirmação.',
+    'Regras independentes de conflito para backup manual e automático, com seleção de rede.',
+    'Backup automático opcional em primeiro plano e verificação incremental por conta do OneDrive.'
+  ]},
   {version:'0.4.20',build:24,date:'2026-12-31',changes:[
     'Perfil Otimizado para vídeos até Full HD com 5 a 10 Mbps e áudio AAC a 128 kbps.',
     'Mantidos os parâmetros e o histórico de duplicados do Equilibrado.'

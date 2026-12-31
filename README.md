@@ -6,6 +6,16 @@ APK: workflow "APK de teste".
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
+## 0.4.21 (build 25)
+
+- Em Pastas, toque no nome para editar ou na lixeira para remover o vínculo sem apagar mídias.
+- Em Menu → Sincronização e conflitos, escolha regras independentes para os dois modos. Ambos começam em “Sempre perguntar”. “Melhor qualidade” compara os limites dos perfis da mesma origem conhecida, com a versão remota confirmada. Empates mantêm a cópia remota. Em caso de dúvida o app pergunta.
+- O automático começa desligado. Funciona em primeiro plano na abertura, no retorno ao app e a cada 15 minutos, com intervalo mínimo de um minuto entre execuções automáticas. Respeita os métodos das pastas, inclusive “Enviar e excluir”.
+- Em Menu → Rede para backup, selecione Wi-Fi, dados móveis ou ambos (padrão). A detecção de troca de rede durante o envio pode demorar alguns segundos.
+- A verificação incremental começa ligada. A primeira passagem confere o acervo. Nas próximas, o app ainda lista as pastas locais e consulta as mudanças da conta no OneDrive. Caminho, identificador, tamanho, data e perfil iguais permitem pular a leitura se a versão remota continuar válida. Arquivos alterados mantendo todos esses dados locais podem passar despercebidos. Desative a opção para uma conferência completa. Falhas na consulta de mudanças também levam à conferência completa.
+- Econômico usa até 720p, alvo de 2,5 Mbps a 30 fps e 5 Mbps a 60 fps, AAC 96 kbps. Personalizado permite manter o áudio ou escolher AAC de 64 a 256 kbps. Se o vídeo já está dentro dos limites ou não há economia, o original pode ser mantido.
+- Na recodificação AAC o app compara o início das faixas e ajusta a reprodução no MP4 quando detecta atraso confiável de até 4096 amostras. Silêncio, taxas de amostragem diferentes ou uma lista de edição existente podem impedir o ajuste. O reprodutor precisa respeitar a lista de edição. Cópias antigas permanecem intactas até um novo envio.
+
 ## 0.4.16 (build 20)
 
 - A barra acima da navegação abre o backup em andamento. A pausa atua entre etapas e blocos de transferência. A conversão nativa iniciada pode terminar antes da pausa. Não há retomada após fechar o aplicativo.

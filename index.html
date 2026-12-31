@@ -88,7 +88,8 @@
         <h2>Backup</h2>
         <div class="card list">
           <button id="quality" data-icon="gear">Qualidade do backup</button>
-          <div class="item" data-icon="upload">Backup automático<small>Em breve</small></div>
+          <button data-icon="sync" id="backupOptions">Sincronização e conflitos</button>
+          <button data-icon="wifi" id="networkOptions">Rede para backup</button>
           <button id="runs" data-icon="clock">Histórico de envios</button>
           <button id="free" data-icon="clean">Liberar espaço</button>
         </div>
@@ -127,6 +128,44 @@
         ><button data-tab="menu" data-icon="menu">Menu</button>
       </nav>
     </footer>
+    <dialog id="syncOptions">
+      <h2>Sincronização e conflitos</h2>
+      <label class="item">Backup automático<input id="autoMode" class="switch" type="checkbox" /></label>
+      <small
+        >Ao abrir ou voltar ao app e a cada 15 minutos enquanto estiver aberto. Usa as pastas ativas e seus
+        métodos de envio.</small
+      >
+      <label>Conflitos no backup manual<select id="ruleManual"></select></label>
+      <label>Conflitos no backup automático<select id="ruleAutomatic"></select></label>
+      <small
+        >Melhor qualidade compara perfis de uma mesma mídia conhecida. Se não houver uma versão claramente
+        superior, o app pergunta.</small
+      >
+      <label class="item"
+        >Verificação incremental<input class="switch" id="fastMode" type="checkbox"
+      /></label>
+      <small
+        >Confere as mudanças no OneDrive e identifica arquivos locais por caminho, tamanho e data. Desative
+        para conferir tudo novamente.</small
+      >
+      <div class="actions">
+        <button data-close>Cancelar</button><button class="primary" id="saveRules">Salvar</button>
+      </div>
+    </dialog>
+    <dialog id="networkDlg">
+      <h2>Rede para backup</h2>
+      <label
+        >Permitir envios por<select id="networkMode">
+          <option value="wifi">Somente Wi-Fi</option>
+          <option value="mobile">Somente dados móveis</option>
+          <option value="both">Wi-Fi e dados móveis</option>
+        </select></label
+      >
+      <p>Vale para backup manual e automático. Uma mudança para uma rede não permitida interrompe o envio.</p>
+      <div class="actions">
+        <button data-close>Cancelar</button><button class="primary" id="saveNetwork">Salvar</button>
+      </div>
+    </dialog>
     <dialog id="qualityDlg">
       <header>
         <button data-close data-icon="back" aria-label="Voltar"></button>
@@ -159,6 +198,17 @@
             required
         /></label>
       </div>
+      <label id="audioOptions" hidden
+        >Áudio<select id="audioKbps">
+          <option value="0">Manter áudio original</option>
+          <option value="64">AAC · 64 kbps</option>
+          <option value="96">AAC · 96 kbps</option>
+          <option value="128">AAC · 128 kbps</option>
+          <option value="160">AAC · 160 kbps</option>
+          <option value="192">AAC · 192 kbps</option>
+          <option value="256">AAC · 256 kbps</option>
+        </select></label
+      >
       <p id="videoHint" hidden>
         Taxas de referência a 30 FPS. Acima de 30 FPS, o app ajusta a taxa até o dobro. O original é mantido
         se não houver economia.

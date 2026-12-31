@@ -21,6 +21,7 @@ public class MainActivity extends BridgeActivity {
 `);
 fs.mkdirSync(`${java}/video`, { recursive: true });
 fs.copyFileSync('src/android/VideoPlugin.java', `${java}/video/VideoPlugin.java`);
+fs.copyFileSync('src/android/AudioAlignment.java', `${java}/video/AudioAlignment.java`);
 const manifest = 'android/app/src/main/AndroidManifest.xml';
 // O token salvo não deve ir para o backup do Android.
 fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('android:allowBackup="true"', 'android:allowBackup="false"'));
@@ -31,7 +32,7 @@ fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('</activity
                 <data android:scheme="cloudmediasaver" android:host="auth" />
             </intent-filter>
         </activity>`));
-const permissions = ['ACCESS_MEDIA_LOCATION', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO', 'READ_MEDIA_VISUAL_USER_SELECTED']
+const permissions = ['ACCESS_NETWORK_STATE', 'ACCESS_MEDIA_LOCATION', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO', 'READ_MEDIA_VISUAL_USER_SELECTED']
   .map(name => `    <uses-permission android:name="android.permission.${name}" />\n`).join('')
   + '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n';
 fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('</manifest>', `${permissions}</manifest>`));

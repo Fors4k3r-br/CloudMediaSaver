@@ -1,3 +1,4 @@
+import { indexKey } from '../backupPolicy.js';
 import { CapacitorHttp } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 
@@ -36,6 +37,7 @@ export function updateAccount(id, changes) {
 }
 export function removeAccount(id) {
   tokens.delete(id);
+  localStorage.removeItem(indexKey(id));
   localStorage.setItem(ACCOUNTS, JSON.stringify(listAccounts().filter((a) => a.id !== id)));
 }
 
@@ -139,6 +141,24 @@ export const onedriveProvider = {
     return true;
   },
 
+  async changes(account, cursor, checkpoint, signal) {
+    let url = cursor || DRIVE + '/root/delta?token=latest';
+    const token = await access(account),
+      changes = new Map();
+    for (let page = 0; page < 1000; page++) {
+      await checkpoint();
+      if (new URL(url).origin !== 'https://graph.microsoft.com') throw new Error('Endereço inválido');
+      const res = await fetch(url, { headers: { Authorization: 'Bearer ' + token }, signal });
+      if (!res.ok) throw await failure('Não foi possível conferir alterações', res);
+      const body = await res.json();
+      if (!cursor && page === 0 && body.value === undefined && body['@odata.deltaLink']) body.value = [];
+      if (!Array.isArray(body.value)) throw new Error('Resposta incompleta');
+      for (const event of body.value) changes.set(event.id, { deleted: !!event.deleted, eTag: event.eTag });
+      url = body['@odata.nextLink'];
+      if (!url) return { cursor: body['@odata.deltaLink'], changes };
+    }
+    throw new Error('Conferência incompleta');
+  },
   async quota(account) {
     const res = await fetch(`${DRIVE}?$select=quota`, {
       headers: { Authorization: `Bearer ${await access(account)}` },
@@ -190,11 +210,13 @@ export const onedriveProvider = {
     for (let at = 0; at < blob.size; at += CHUNK) {
       await checkpoint?.();
       const end = Math.min(at + CHUNK, blob.size);
+      const body = await blob.slice(at, end);
+      await checkpoint?.();
       const res = await fetch(uploadUrl, {
         signal,
         method: 'PUT',
         headers: { 'Content-Range': `bytes ${at}-${end - 1}/${blob.size}` },
-        body: await blob.slice(at, end),
+        body,
       });
       if (!res.ok) throw new Error(`Envio interrompido (${res.status})`);
       onBytes?.(end);

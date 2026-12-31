@@ -36,15 +36,15 @@ public class VideoPlugin extends Plugin {
         }
     }
 
-    // Somente no Otimizado. Sem audioNeedsEncoding o Media3 pode copiar o AAC original.
-    private static Codec.EncoderFactory optimizedEncoder(Codec.EncoderFactory delegate) {
+    // Perfis com áudio AAC personalizado. Sem audioNeedsEncoding o Media3 pode copiar o AAC original.
+    private static Codec.EncoderFactory audioEncoder(Codec.EncoderFactory delegate, int kbps) {
         return new Codec.EncoderFactory() {
             @Override public boolean audioNeedsEncoding() { return true; }
             @Override public boolean videoNeedsEncoding() { return true; }
 
             @Override public Codec createForAudioEncoding(Format format) throws ExportException {
                 return delegate.createForAudioEncoding(format.buildUpon()
-                        .setAverageBitrate(128000).setPeakBitrate(Format.NO_VALUE).build());
+                        .setAverageBitrate(kbps * 1000).setPeakBitrate(Format.NO_VALUE).build());
             }
 
             @Override public Codec createForVideoEncoding(Format format) throws ExportException {
@@ -63,8 +63,12 @@ public class VideoPlugin extends Plugin {
                 MediaMetadataRetriever meta = new MediaMetadataRetriever();
                 int w, h, rotation;
                 int height = call.getInt("height", 1080);
-                int mbps = call.getInt("mbps", 12);
-                boolean optimized = call.getInt("audioKbps", 0) == 128;
+                double mbps = call.getDouble("mbps", 12.0);
+                int audioKbps = call.getInt("audioKbps", 0);
+                boolean transcodeAudio = audioKbps != 0;
+                if (transcodeAudio && !(audioKbps == 64 || audioKbps == 96 || audioKbps == 128
+                        || audioKbps == 160 || audioKbps == 192 || audioKbps == 256))
+                    throw new IllegalArgumentException("Taxa de áudio inválida");
                 if ((height != 480 && height != 720 && height != 1080 && height != 1440 && height != 2160)
                         || mbps < 1 || mbps > 100) throw new IllegalArgumentException("Perfil inválido");
                 long inputRate = 0;
@@ -87,7 +91,7 @@ public class VideoPlugin extends Plugin {
                     }
                 } finally { meta.release(); }
                 int width = height == 480 ? 854 : height == 1440 ? 2560 : height * 16 / 9;
-                int bitrate = Math.round(mbps * 1000000f * Math.max(1f, Math.min(2f, fps / 30f)));
+                int bitrate = Math.round((float) mbps * 1000000f * Math.max(1f, Math.min(2f, fps / 30f)));
                 int longer = Math.max(w, h), shorter = Math.min(w, h);
                 boolean downscale = longer > width || shorter > height;
                 if (!downscale && (inputRate == 0 || inputRate <= bitrate)) {
@@ -107,9 +111,9 @@ public class VideoPlugin extends Plugin {
                         ImmutableList.of(resize)))
                     .build();
                 Transformer.Builder builder = new Transformer.Builder(getContext())
-                    .setEncoderFactory(optimized ? optimizedEncoder(encoder) : encoder)
+                    .setEncoderFactory(transcodeAudio ? audioEncoder(encoder, audioKbps) : encoder)
                     .setVideoMimeType(MimeTypes.VIDEO_H264);
-                if (optimized) builder.setAudioMimeType(MimeTypes.AUDIO_AAC);
+                if (transcodeAudio) builder.setAudioMimeType(MimeTypes.AUDIO_AAC);
                 transformer = builder.addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition c, ExportResult result) {
                             if (pending != call) return;
@@ -159,6 +163,36 @@ public class VideoPlugin extends Plugin {
             }
             call.resolve();
         });
+    }
+
+    @PluginMethod
+    public void audioDelay(PluginCall call) {
+        try {
+            Uri converted=Uri.parse(call.getString("converted"));
+            File temp=new File(converted.getPath()).getCanonicalFile();
+            if (!temp.getParentFile().equals(getContext().getCacheDir().getCanonicalFile()) || !temp.getName().startsWith("cps_"))
+                throw new IllegalArgumentException("Arquivo temporário inválido");
+            AudioAlignment.Sample a=AudioAlignment.decode(getContext(),original(Uri.parse(call.getString("uri"))));
+            AudioAlignment.Sample b=AudioAlignment.decode(getContext(),Uri.fromFile(temp));
+            if (a.rate>0 && b.rate==0) throw new IllegalStateException("Áudio ausente na cópia");
+            JSObject result=new JSObject();
+            result.put("samples",AudioAlignment.delay(a,b));
+            result.put("rate",b.rate);
+            call.resolve(result);
+        } catch(Exception e){call.reject("Falha ao conferir sincronismo do áudio",e);}
+    }
+
+    @PluginMethod
+    public void connection(PluginCall call) {
+        try {
+            android.net.ConnectivityManager cm=(android.net.ConnectivityManager)getContext()
+                    .getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+            android.net.NetworkCapabilities n=cm.getNetworkCapabilities(cm.getActiveNetwork());
+            boolean wifi=n!=null && n.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI);
+            boolean mobile=n!=null && n.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
+            String kind=n==null?"offline":wifi==mobile?"unknown":wifi?"wifi":"mobile";
+            call.resolve(new JSObject().put("kind",kind));
+        }catch(Exception e){call.reject("Não foi possível verificar a rede",e);}
     }
 
     @PluginMethod

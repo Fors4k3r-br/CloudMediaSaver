@@ -129,7 +129,67 @@ function mdta(moov) {
     return null;
   return meta;
 }
-function rebuild(input, output) {
+// Lista de edição MP4: a reprodução começa após o atraso medido no PCM.
+// Não há nova compressão nem alteração dos dados de vídeo.
+function syncAudio(input, output, { samples = 0, rate = 0 } = {}) {
+  if (!samples) return output;
+  ensure(Number.isInteger(samples) && samples > 0 && samples <= 4096 && rate > 0);
+  function scale(a) {
+    return view(a).getUint32(header(a) + (a[header(a)] === 1 ? 20 : 12));
+  }
+  function duration(a, track = false, value) {
+    const wide = a[header(a)] === 1;
+    const offset = header(a) + (wide ? 24 : 16) + (track ? 4 : 0);
+    if (value !== undefined) {
+      ensure(Number.isSafeInteger(value) && value > 0 && (wide || value <= 0xffffffff));
+      if (wide) view(a).setBigUint64(offset, BigInt(value));
+      else view(a).setUint32(offset, value);
+    }
+    return wide ? Number(view(a).getBigUint64(offset)) : view(a).getUint32(offset);
+  }
+  const mvhd = get(output, 'mvhd'),
+    movieScale = scale(mvhd);
+  const src = records(input).get(0x736f756e + '-0-track'); // soun
+  if (!src) return output;
+  const sourceSeconds = duration(src, true) / scale(get(input, 'mvhd'));
+  let updated = false,
+    maxDuration = 0;
+  const parts = children(output).map((track) => {
+    if (type(track) !== 'trak') return track;
+    const mdia = get(track, 'mdia'),
+      handler = get(mdia, 'hdlr'),
+      tkhd = get(track, 'tkhd');
+    if (view(handler).getUint32(header(handler) + 8) !== 0x736f756e || updated || get(track, 'edts')) {
+      maxDuration = Math.max(maxDuration, duration(tkhd, true));
+      return track;
+    }
+    const mdhd = get(mdia, 'mdhd'),
+      audioScale = scale(mdhd);
+    const offset = Math.round((samples * audioScale) / rate);
+    const available = (duration(mdhd) - offset) / audioScale;
+    ensure(available > 0 && available >= sourceSeconds - 0.025);
+    const length = Math.round(movieScale * Math.min(sourceSeconds, available));
+    ensure(length > 0 && length <= 0xffffffff);
+    const edit = new Uint8Array(20),
+      v = view(edit);
+    v.setUint32(4, 1);
+    v.setUint32(8, length);
+    v.setInt32(12, offset);
+    v.setUint16(16, 1);
+    duration(tkhd, true, length);
+    maxDuration = Math.max(maxDuration, length);
+    updated = true;
+    return box(
+      'trak',
+      children(track).flatMap((a) => (type(a) === 'tkhd' ? [a, box('edts', [box('elst', [edit])])] : [a])),
+    );
+  });
+  if (!updated) return output;
+  duration(mvhd, false, maxDuration);
+  return box('moov', parts);
+}
+function rebuild(input, output, alignment) {
+  output = syncAudio(input, output, alignment);
   copyDates(input, output);
   const location = gps(input),
     meta = mdta(input);
@@ -146,10 +206,10 @@ function rebuild(input, output) {
   if (meta) ensure(same(meta, mdta(result)));
   return result;
 }
-export async function restoreVideoDates(original, compressed, checkpoint = async () => {}) {
+export async function restoreVideoDates(original, compressed, checkpoint = async () => {}, alignment) {
   const input = await movie(original, checkpoint);
   const output = await movie(compressed, checkpoint);
-  const revised = rebuild(input.bytes, output.bytes);
+  const revised = rebuild(input.bytes, output.bytes, alignment);
   const end = output.pos + output.bytes.length;
   // Se houver mídia depois do moov, manter os offsets stco/co64 originais.
   const move = end < compressed.size && revised.length !== output.bytes.length;

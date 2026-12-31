@@ -5,18 +5,22 @@ import { videoLimits, quality, variant } from '../src/quality.js';
 for (const [video, height, mbps] of [
   ['high', 2160, 35],
   ['balanced', 1080, 12],
-  ['economy', 720, 6],
+
   ['hd', 1080, 12],
 ]) {
   assert.deepEqual(videoLimits({ video }), { height, mbps });
 }
+assert.deepEqual(videoLimits({ video: 'economy' }), { height: 720, mbps: 2.5, audioKbps: 96 });
 assert.equal(videoLimits({ video: 'original' }), null);
 const optimized = { video: 'optimized' };
 assert.deepEqual(videoLimits(optimized), { height: 1080, mbps: 5, audioKbps: 128 });
 assert.equal(quality({ quality: optimized }).video, 'optimized');
-assert.equal(variant({video:'balanced'}, 'video/mp4'), 'mp4-dates-v2-1080-12');
-assert.notEqual(variant(optimized, 'video/mp4'), variant({video:'balanced'}, 'video/mp4'));
-assert.notEqual(variant(optimized, 'video/mp4'), variant({video:'custom',videoHeight:1080,videoMbps:5}, 'video/mp4'));
+assert.equal(variant({ video: 'balanced' }, 'video/mp4'), 'mp4-dates-v2-1080-12');
+assert.notEqual(variant(optimized, 'video/mp4'), variant({ video: 'balanced' }, 'video/mp4'));
+assert.notEqual(
+  variant(optimized, 'video/mp4'),
+  variant({ video: 'custom', videoHeight: 1080, videoMbps: 5 }, 'video/mp4'),
+);
 assert.equal(quality({ quality: { video: 'hd' } }).video, 'balanced');
 const custom = { video: 'custom', videoHeight: 1440, videoMbps: 28 };
 assert.deepEqual(videoLimits(custom), { height: 1440, mbps: 28 });
