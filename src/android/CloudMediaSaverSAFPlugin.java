@@ -971,7 +971,17 @@ public class CloudMediaSaverSAFPlugin extends Plugin {
             return;
         }
         try {
-            boolean ok = DocumentsContract.deleteDocument(getContext().getContentResolver(), Uri.parse(uriStr));
+            Uri target = Uri.parse(uriStr);
+            // Never delete a replacement created at the same URI during a long upload.
+            long expectedDate = call.getData().optLong("lastModified",0);
+            long expectedSize = call.getData().optLong("size",0);
+            DocumentFile local = DocumentFile.fromSingleUri(getContext(),target);
+            if (local == null || expectedDate <= 0 || expectedSize <= 0
+                    || local.lastModified()!=expectedDate || local.length()!=expectedSize) {
+                call.resolve(new JSObject().put("ok",false));
+                return;
+            }
+            boolean ok = DocumentsContract.deleteDocument(getContext().getContentResolver(), target);
             JSObject ret = new JSObject();
             ret.put("ok", ok);
             call.resolve(ret);

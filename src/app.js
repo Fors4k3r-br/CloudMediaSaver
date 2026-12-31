@@ -1,3 +1,5 @@
+import { background, rpc, workerSaf, workerPlugin } from './workerBridge.js';
+import { scheduleDefaults, policy, insideWindow, enabledPairs } from './schedule.js';
 import { formatSize, savedQuality, lookupDetails, checkedCopy } from './mediaDetails.js';
 import { rules, defaults as policyDefaults, permitted, decide, stamp, Changes } from './backupPolicy.js';
 import { createConflictPolicy } from './conflictPolicy.js';
@@ -18,8 +20,17 @@ import {
   removeAccount,
 } from './providers/onedriveProvider.js';
 
-const journal = Capacitor.isNativePlatform() ? registerPlugin('BackupJournal') : null;
-const saf = registerPlugin('CloudMediaSaverSAF');
+const scheduler = background
+  ? workerPlugin(['status', 'update'])
+  : Capacitor.isNativePlatform()
+    ? registerPlugin('BackupScheduler')
+    : null;
+const journal = background
+  ? { ...workerPlugin(['stage']), finish: (args) => rpc('journalFinish', args) }
+  : Capacitor.isNativePlatform()
+    ? registerPlugin('BackupJournal')
+    : null;
+const saf = background ? workerSaf : registerPlugin('CloudMediaSaverSAF');
 const $ = (id) => document.getElementById(id);
 const el = (tag, props, ...children) => {
   const n = Object.assign(document.createElement(tag), props);
@@ -139,9 +150,11 @@ function draw() {
   if (!progress) return;
   const { count, done, name, stage, bytes = 0, started, expected = 0 } = progress;
   const elapsed = Math.max(0, ((paused ? pausedAt : Date.now()) - current.start - pausedMs) / 1000);
-  const pct = count
-    ? Math.floor((100 * (done + (expected ? Math.min(0.99, bytes / expected) : 0))) / count)
-    : 0;
+  const pct = current.mirror
+    ? progress.pct || 0
+    : count
+      ? Math.floor((100 * (done + (expected ? Math.min(0.99, bytes / expected) : 0))) / count)
+      : 0;
   const title = cancelled ? 'Cancelando…' : paused ? 'Backup pausado' : 'Backup em andamento';
   $('status').textContent = title;
   $('p-title').textContent = count ? done + ' de ' + count + ' arquivos' : 'Preparando…';
@@ -156,6 +169,26 @@ function draw() {
     started && !paused && bytes ? mb(bytes / Math.max(0.1, elapsed - started)) + '/s' : '—';
   $('p-stage').textContent = stage;
   $('p-file').textContent = name;
+  if (
+    scheduler &&
+    !current?.mirror &&
+    current?.locked &&
+    (Date.now() - lastReport > 500 || (done === count && count > 0))
+  ) {
+    lastReport = Date.now();
+    scheduler
+      .update({
+        count,
+        done,
+        pct,
+        name,
+        stage,
+        speed: $('p-speed').textContent,
+        sent: total?.sent || 0,
+        elapsed,
+      })
+      .catch(() => {});
+  }
 }
 const step = (changes) => {
   if (progress) {
@@ -183,11 +216,17 @@ async function checkpoint() {
   if (Date.now() - lastNetworkCheck > 1000) {
     lastNetworkCheck = Date.now();
     await watchNetwork(controller);
+    if (paused && !cancelled) return checkpoint();
   }
   if (cancelled) throw new Error('Backup cancelado');
 }
-$('pause').onclick = () => pause(!paused);
+$('pause').onclick = () => {
+  if (scheduler) scheduler.command({ action: paused ? 'resume' : 'pause' }).catch(() => {});
+  if (!current?.mirror) pause(!paused);
+};
 $('cancel').onclick = () => {
+  if (!background && scheduler) scheduler.command({ action: 'cancel' }).catch(() => {});
+  if (current?.mirror) return;
   cancelled = true;
   pause(false);
   controller?.abort();
@@ -597,7 +636,9 @@ function mediaRow(symbol, title, value) {
 function copyCard(f, record, caption) {
   const box = el('section', { className: 'copyCard' });
   function render(r) {
-    box.replaceChildren(mediaRow(cloud(), 'OneDrive', r.missing ? 'Cópia não encontrada' : formatSize(r.size)));
+    box.replaceChildren(
+      mediaRow(cloud(), 'OneDrive', r.missing ? 'Cópia não encontrada' : formatSize(r.size)),
+    );
     if (caption) box.append(el('small', { textContent: caption }));
     const label = savedQuality(r);
     if (label) box.append(mediaRow(icon('settings'), 'Qualidade', label));
@@ -810,7 +851,7 @@ $('query').oninput = () => {
   gallery();
 };
 
-const prefs = { ...policyDefaults, ...JSON.parse(localStorage.cmsPolicies || '{}') };
+const prefs = { ...policyDefaults, ...scheduleDefaults, ...JSON.parse(localStorage.cmsPolicies || '{}') };
 function setPrefs(changes) {
   const next = { ...prefs, ...changes };
   try {
@@ -825,15 +866,67 @@ function setPrefs(changes) {
 for (const select of [$('ruleManual'), $('ruleAutomatic')]) {
   for (const [value, label] of Object.entries(rules)) select.add(new Option(label, value));
 }
+function scheduleFields() {
+  $('autoFields').hidden = !$('autoMode').checked;
+  $('timeFields').hidden = !$('useWindow').checked;
+  $('scheduleHint').textContent = $('bgMode').checked
+    ? 'O Android agenda os envios mesmo com o aplicativo fechado. O horário pode variar.'
+    : 'A contagem reinicia ao abrir ou voltar ao aplicativo.';
+}
+for (const id of ['autoMode', 'bgMode', 'useWindow']) $(id).onchange = scheduleFields;
+async function saveSchedule(next) {
+  const merged = { ...prefs, ...next };
+  try {
+    const data = policy(merged);
+    if (data.auto && data.background) {
+      if (!scheduler) throw new Error('O segundo plano requer o aplicativo Android.');
+      if (!(await scheduler.alerts()).ok)
+        throw new Error('Permita as notificações do CloudMediaSaver para acompanhar o backup.');
+      const media = await saf.requestMediaReadPermissions();
+      const location = await saf.requestMediaLocationPermission();
+      if (!media.granted || (media.selectedAccess && !media.fullAccess) || !location.granted)
+        throw new Error('Permita acesso completo às mídias e à localização das mídias.');
+    } else if (data.auto && scheduler) await scheduler.alerts();
+    if (scheduler && (data.background || prefs.background)) await scheduler.schedule(data);
+    if (!setPrefs(next)) {
+      if (scheduler) await scheduler.schedule(policy(prefs));
+      return false;
+    }
+    scheduleAutomatic();
+    return true;
+  } catch (e) {
+    alert(e.message);
+    return false;
+  }
+}
 $('backupOptions').onclick = () => {
+  $('bgMode').checked = prefs.background;
+  $('period').value = prefs.minutes;
+  $('chargeOnly').checked = prefs.charging;
+  $('minBattery').value = prefs.battery;
+  $('useWindow').checked = prefs.windowed;
+  $('fromTime').value = prefs.from;
+  $('untilTime').value = prefs.until;
+  $('notifyEnd').checked = prefs.notifyEnd;
+  $('scheduleNetwork').value = prefs.network;
   $('autoMode').checked = prefs.auto;
   $('fastMode').checked = prefs.fast;
   $('ruleManual').value = prefs.manual;
   $('ruleAutomatic').value = prefs.automatic;
+  scheduleFields();
   $('syncOptions').showModal();
 };
-$('saveRules').onclick = () => {
+$('saveRules').onclick = async () => {
   const next = {
+    background: $('bgMode').checked,
+    minutes: Number($('period').value),
+    charging: $('chargeOnly').checked,
+    battery: Number($('minBattery').value),
+    windowed: $('useWindow').checked,
+    from: $('fromTime').value,
+    until: $('untilTime').value,
+    notifyEnd: $('notifyEnd').checked,
+    network: $('scheduleNetwork').value,
     manual: $('ruleManual').value,
     automatic: $('ruleAutomatic').value,
     auto: $('autoMode').checked,
@@ -846,23 +939,25 @@ $('saveRules').onclick = () => {
     return;
   if (
     next.auto &&
-    !prefs.auto &&
+    (!prefs.auto || (next.background && !prefs.background)) &&
     !confirm(
-      'Ativar backups com o app aberto? Pastas com “Enviar e excluir” poderão apagar os arquivos do celular após o envio.',
+      'Ativar o backup automático nas pastas ativas? Pastas com “Enviar e excluir” poderão apagar os arquivos do celular após o envio.',
     )
   )
     return;
-  if (setPrefs(next)) {
-    $('syncOptions').close();
-    scheduleAutomatic();
+  $('saveRules').disabled = true;
+  try {
+    if (await saveSchedule(next)) $('syncOptions').close();
+  } finally {
+    $('saveRules').disabled = false;
   }
 };
 $('networkOptions').onclick = () => {
   $('networkMode').value = prefs.network;
   $('networkDlg').showModal();
 };
-$('saveNetwork').onclick = () => {
-  if (setPrefs({ network: $('networkMode').value })) {
+$('saveNetwork').onclick = async () => {
+  if (await saveSchedule({ network: $('networkMode').value })) {
     $('networkDlg').close();
     if (current) watchNetwork(controller);
   }
@@ -876,44 +971,59 @@ async function allowed() {
     return prefs.network === 'both' && navigator.onLine;
   }
 }
+let lastReport = 0;
 async function watchNetwork(token) {
-  if (!current || token !== controller || cancelled) return;
-  if (!(await allowed()) && current && token === controller && !cancelled) {
-    log('Backup interrompido. A rede atual não está disponível ou não é permitida.');
+  const session = current;
+  if (!session || session.mirror || token !== controller || cancelled) return;
+  const state = scheduler ? await scheduler.status(policy(prefs)).catch(() => null) : null;
+  if (current !== session || cancelled) return;
+  if (state?.cancelled) {
+    $('cancel').click();
+    if ($('collision').open) $('collision').close('cancel');
+    return;
+  }
+  if (state && state.paused !== paused) pause(state.paused);
+  const allowedNow =
+    session.mode === 'automatic'
+      ? state
+        ? state.eligible
+        : !scheduler && insideWindow(prefs) && (await allowed())
+      : await allowed();
+  if (!allowedNow && current === session && !cancelled) {
+    session.retry = true;
+    log('Backup interrompido. Confira a rede, o horário e a bateria.');
     $('cancel').click();
     if ($('collision').open) $('collision').close('cancel');
   }
 }
-let lastAuto = Date.now();
+let automaticTimer;
 async function autoBackup() {
   if (
+    background ||
     !prefs.auto ||
+    prefs.background ||
     current ||
     document.hidden ||
-    document.querySelector('dialog[open]') ||
-    Date.now() - lastAuto < 900000
+    document.querySelector('dialog[open]')
   )
     return;
-  const pairs = folders.folders.filter(
-    (f) => f.enabled !== false && listAccounts().some((a) => a.id === f.accountId),
-  );
-  if (pairs.length && (await allowed()) && !current && !document.hidden && prefs.auto) {
-    lastAuto = Date.now();
+  const pairs = enabledPairs(folders.folders, listAccounts());
+  const ok = scheduler
+    ? (await scheduler.status(policy(prefs))).eligible
+    : insideWindow(prefs) && (await allowed());
+  if (pairs.length && ok && !current && !document.hidden && prefs.auto && !prefs.background)
     await run(pairs, 'automatic');
-  }
 }
-// Opening or resuming the app must never dispatch a backup.
-let automaticTimer;
 function scheduleAutomatic() {
   clearTimeout(automaticTimer);
-  if (document.hidden || !prefs.auto) return;
+  if (background || document.hidden || !prefs.auto || prefs.background) return;
   automaticTimer = setTimeout(async () => {
     try {
       await autoBackup();
     } finally {
       scheduleAutomatic();
     }
-  }, 900000);
+  }, prefs.minutes * 60000);
 }
 document.addEventListener('visibilitychange', scheduleAutomatic);
 scheduleAutomatic();
@@ -1214,11 +1324,12 @@ const connected = (ok) => {
 };
 const failed = (error) => alert(error.message);
 const redirect = (url) => drive.handleRedirect(url).then(connected, failed);
-App.addListener('appUrlOpen', (event) => redirect(event.url));
+if (!background) App.addListener('appUrlOpen', (event) => redirect(event.url)).catch(() => {});
 // Se o Android fechou o app durante o login, o retorno chega na abertura.
-App.getLaunchUrl()
-  .then((launch) => launch?.url && redirect(launch.url))
-  .catch(() => {});
+if (!background)
+  App.getLaunchUrl()
+    .then((launch) => launch?.url && redirect(launch.url))
+    .catch(() => {});
 function login() {
   if (!CLIENT_ID) return alert('APK gerado sem o ID do aplicativo Microsoft.');
   drive.authenticate(CLIENT_ID).catch(failed);
@@ -1241,7 +1352,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   let key = entry;
   const tilePreview = el('div', { className: 'thumb' }, icon(isVideo ? 'video' : 'image'));
   $('preview').replaceChildren(tilePreview);
-  const thumb = thumbnailUri(info.uri, 144).then((src) => {
+  const thumb = (background ? Promise.resolve('') : thumbnailUri(info.uri, 144)).then((src) => {
     if (src) tilePreview.replaceChildren(el('img', { src, alt: '' }));
     return src;
   });
@@ -1320,6 +1431,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
                 ' • Vídeo ainda não comprimido.',
               preflight,
             );
+      if (earlyAction === 'defer') return;
       if (earlyAction === 'cancel') {
         $('cancel').click();
         return;
@@ -1404,6 +1516,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
           path + ' • Na nuvem: ' + mb(remote.size) + ' • Novo envio: ' + mb(blob.size),
           remote,
         );
+      if (action === 'defer') return;
       if (action === 'cancel') {
         $('cancel').click();
         return;
@@ -1469,7 +1582,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       log('Sem espaço para atualizar a economia acumulada.');
     }
     persist();
-    if (active === 'home') {
+    if (!background && active === 'home') {
       if (current.files.length === 1) $('recent').replaceChildren();
       const latest = current.files.at(-1);
       $('recent').prepend(tile(latest, () => inspect(latest)));
@@ -1479,7 +1592,11 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     // Só apaga o que acabou de ser enviado e cujo tamanho o OneDrive confirmou.
     if (!cancelled && pair.method === UPLOAD_DELETE) {
       if (!verify) log(info.relativePath + ' • Original mantido. OneDrive sem hash compatível.');
-      else if (item.size === blob.size && (await saf.deleteUri({ uri: info.uri })).ok) total.deleted++;
+      else if (
+        item.size === blob.size &&
+        (await saf.deleteUri({ uri: info.uri, size: info.size, lastModified: info.lastModified })).ok
+      )
+        total.deleted++;
       else log(`${info.relativePath}: mantido no celular (envio não conferido)`);
     }
   } finally {
@@ -1500,9 +1617,16 @@ async function run(pairs, mode = 'manual') {
   const rule = prefs[mode],
     fast = prefs.fast;
   const indexes = new Map();
-  const resolveConflict = createConflictPolicy(askConflict);
+  const resolveConflict = background
+    ? async () => {
+        current.conflicts++;
+        return 'defer';
+      }
+    : createConflictPolicy(askConflict);
   current = {
     mode,
+    conflicts: 0,
+    locked: false,
     checked: 0,
     sizeOnly: 0,
     matched: 0,
@@ -1513,6 +1637,28 @@ async function run(pairs, mode = 'manual') {
     files: [],
     notes: [],
   };
+  if (scheduler && !background) {
+    try {
+      if (mode === 'manual' && !localStorage.cmsAlertsAsked) {
+        await scheduler.alerts();
+        try {
+          localStorage.cmsAlertsAsked = 'yes';
+        } catch {}
+      }
+      if (!(await scheduler.start()).ok) {
+        current = null;
+        alert('Já há um backup em andamento.');
+        return;
+      }
+    } catch (e) {
+      current = null;
+      alert('Não foi possível iniciar o backup. ' + e.message);
+      return;
+    }
+  }
+  total = { sent: 0, skipped: 0, errors: 0, deleted: 0 };
+  current.locked = true;
+  lastReport = 0;
   $('log').replaceChildren();
   $('sync').disabled = true;
   persist();
@@ -1522,16 +1668,16 @@ async function run(pairs, mode = 'manual') {
   $('pause').disabled = false;
   $('pause').replaceChildren(icon('pause'), 'Pausar');
   $('preview').replaceChildren();
-  show('home');
+  if (!background) show('home');
   progress = { done: 0, count: 0, start: Date.now(), name: '', stage: 'Lendo as pastas' };
   $('progress-card').hidden = false;
   draw();
   const timer = setInterval(draw, 1000);
   const networkTimer = setInterval(() => watchNetwork(controller), 1500);
   cancelled = false;
-  total = { sent: 0, skipped: 0, errors: 0, deleted: 0 };
   try {
     if (!(await allowed())) {
+      current.retry = true;
       current.summary = 'Rede não permitida ou indisponível. Confira Menu → Rede para backup.';
       log(current.summary);
       return;
@@ -1539,12 +1685,14 @@ async function run(pairs, mode = 'manual') {
     const media = await saf.requestMediaReadPermissions().catch(() => null);
     const location = await saf.requestMediaLocationPermission().catch(() => null);
     if (!media?.granted || (media.selectedAccess && !media.fullAccess) || !location?.granted) {
+      current.summary = 'Verifique as permissões de mídia no aplicativo.';
+      current.attention = true;
       log(
         'Permita o acesso a todas as fotos e vídeos e à localização das mídias nas configurações do app. Nada foi enviado.',
       );
       return;
     }
-    await setKeepScreenOn(true);
+    if (!background) await setKeepScreenOn(true);
     const queue = [],
       read = [];
     for (const pair of pairs) {
@@ -1612,10 +1760,21 @@ async function run(pairs, mode = 'manual') {
       for (const pair of read)
         updateAccount(pair.accountId, { lastSync: new Date().toLocaleString('pt-BR') });
     current.summary = `${cancelled ? 'Cancelado' : 'Concluído'}: ${total.sent} enviados, ${total.skipped} já no OneDrive, ${total.deleted} apagados do celular, ${total.errors} erros.`;
+    if (current.conflicts) {
+      current.summary +=
+        ' ' +
+        current.conflicts +
+        (current.conflicts === 1 ? ' conflito.' : ' conflitos.') +
+        ' Faça um backup manual para revisar.';
+      current.attention = true;
+    }
+    if (total.errors && !cancelled) current.retry = true;
+    if (background && total.errors === 0 && !cancelled && !current.conflicts && !current.files.length)
+      current.quiet = true;
     log(current.summary);
   } finally {
     pause(false);
-    await setKeepScreenOn(false);
+    if (!background) await setKeepScreenOn(false);
     clearInterval(timer);
     clearInterval(networkTimer);
     for (const index of indexes.values())
@@ -1623,14 +1782,77 @@ async function run(pairs, mode = 'manual') {
     progress = null;
     $('progress-card').hidden = true;
     $('sync').disabled = false;
-    lastAuto = Date.now();
+
     scheduleAutomatic();
     current.end = Date.now();
     persist();
+    const result = {
+      summary: current.summary,
+      retry: !!current.retry,
+      attention: !!current.attention,
+      notify: !!current.attention || prefs.notifyEnd,
+      quiet: !!current.quiet,
+    };
+    if (!background && scheduler) await scheduler.finish(result).catch(() => {});
     current = null;
     invalidate();
     quotaCache.clear();
-    show(active);
+    if (!background) show(active);
+    if (background) rpc('finish', result);
   }
 }
-show('home');
+async function monitor() {
+  if (document.hidden || (current && !current.mirror)) return;
+  const state = await scheduler.status(policy(prefs)).catch(() => null);
+  if (!state || (current && !current.mirror)) return;
+  if (!state.active) {
+    if (current?.mirror) {
+      $('pause').disabled = false;
+      current = null;
+      progress = null;
+      paused = false;
+      cancelled = false;
+      pausedMs = 0;
+      invalidate();
+      quotaCache.clear();
+      show(active);
+    }
+    return;
+  }
+  const p = state.progress || {};
+  if (!current) {
+    current = { mirror: true, files: [], notes: [], start: Date.now() };
+    $('preview').replaceChildren();
+    $('pause').disabled = false;
+    show(active);
+  }
+  current.start = Date.now() - (p.elapsed || 0) * 1000;
+  pausedMs = 0;
+  paused = state.paused;
+  pausedAt = Date.now();
+  cancelled = state.cancelled;
+  progress = { count: 0, done: 0, stage: 'Preparando…', name: '', ...p };
+  draw();
+  $('p-speed').textContent = p.speed || '—';
+  $('pause').replaceChildren(icon(paused ? 'play' : 'pause'), paused ? 'Continuar' : 'Pausar');
+}
+async function runWorker() {
+  const pairs = enabledPairs(folders.folders, listAccounts());
+  if (!prefs.auto || !prefs.background || !pairs.length) {
+    rpc('finish', {});
+    return;
+  }
+  await run(pairs, 'automatic');
+}
+if (background)
+  runWorker().catch(() =>
+    rpc('finish', { retry: true, summary: 'Backup interrompido. Nova tentativa agendada.' }),
+  );
+else {
+  show('home');
+  if (scheduler) {
+    monitor();
+    setInterval(monitor, 1500);
+    document.addEventListener('visibilitychange', monitor);
+  }
+}

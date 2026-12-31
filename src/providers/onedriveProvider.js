@@ -1,3 +1,4 @@
+import { background, rpc } from '../workerBridge.js';
 import { indexKey } from '../backupPolicy.js';
 import { CapacitorHttp } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
@@ -6,6 +7,10 @@ const AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0';
 const CHUNK = 320 * 1024 * 16; // múltiplo de 320 KiB, exigido pelo Graph
 // HTTP nativo: o login por código não aceita chamadas com CORS.
 async function post(path, data) {
+  if (background) {
+    if (path !== 'token' || data.grant_type !== 'refresh_token') throw new Error('Entre novamente no app.');
+    return rpc('refresh', { body: new URLSearchParams(data).toString() });
+  }
   const res = await CapacitorHttp.post({
     url: `${AUTH}/${path}`,
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

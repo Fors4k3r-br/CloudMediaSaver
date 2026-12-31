@@ -742,3 +742,30 @@ dialog > button[data-close] {
   padding: 9px;
   margin: 6px 0;
 }
+#autoFields {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  margin: 10px 0 18px;
+}
+#autoFields .item {
+  padding-inline: 0;
+  display: flex;
+  justify-content: space-between;
+}
+#timeFields label {
+  flex: 1;
+  min-width: 0;
+}
+#timeFields input {
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+}
+#syncOptions .actions {
+  position: sticky;
+  bottom: -18px;
+  background: var(--card);
+  padding: 10px 0;
+  z-index: 1;
+}

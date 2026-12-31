@@ -6,6 +6,23 @@ APK: workflow "APK de teste".
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
+## 0.4.24 (build 28)
+
+Em Menu → Sincronização e conflitos, habilite Backup automático e Executar em segundo plano. A opção em segundo plano começa desligada, inclusive em instalações atualizadas. Conceda as permissões de mídia, localização das mídias e notificações. Com o canal de progresso bloqueado, as execuções em segundo plano ficam suspensas. O modo manual continua disponível.
+
+- Intervalos de 15 ou 30 minutos e 1, 3, 6, 12 ou 24 horas. O primeiro backup agendado aguarda pelo menos um intervalo. O Android decide o momento da execução de acordo com cotas e restrições de energia. Abertura e retorno ao app não disparam o trabalho. Uma parada forçada pode exigir reabrir o aplicativo.
+- Configurações de Wi-Fi, rede móvel ou ambas, somente carregando, bateria mínima e faixa horária local, inclusive atravessando a meia-noite. A rede vale para todos os modos. O manual ignora horário e bateria. No modo em primeiro plano, o relógio reinicia ao voltar ao aplicativo.
+- Expanda a notificação do Android para ver arquivo, etapa, contagem e velocidade durante a transferência. Pausar atua entre etapas ou blocos. Uma conversão em andamento pode terminar antes da pausa. Cancelar interrompe o lote atual e preserva a agenda. A conclusão é opcional. Sem novidades o worker evita o aviso final.
+- O WorkManager abre uma WebView interna sem Activity com os arquivos locais do aplicativo para reutilizar o mesmo motor de backup. A comunicação nativa aceita somente a página principal da origem local e operações específicas. O worker usa as contas e pastas existentes, a fila SQLite e a verificação incremental. Requer Android System WebView atualizado.
+- Uma execução por vez. Falhas podem gerar até três novas tentativas com espera crescente. O limite interno por execução é de uma hora, ou 8 min 30 s se o Android recusar a promoção ao serviço em primeiro plano. A próxima execução retoma os arquivos pendentes, reiniciando o arquivo incompleto. A opção “Sempre perguntar” deixa a decisão para o próximo backup manual. Em “Enviar e excluir”, o app confere o hash remoto e verifica tamanho e data locais novamente antes de remover a origem.
+
+### Validação no aparelho
+
+1. Use uma pasta pequena em “Envio apenas” com uma foto e um vídeo. Faça o backup manual e confirme a notificação e o histórico.
+2. Ative 15 minutos, segundo plano e Wi-Fi. Adicione uma mídia nova e volte à tela inicial do Android. Verifique a notificação expandida e as ações durante um envio grande. Não use “Forçar parada”.
+3. Abra o app enquanto o worker está ativo e confirme o mesmo progresso. Teste uma janela fora do horário e uma rede não permitida. Em seguida, crie um conflito e escolha “Sempre perguntar”. Confirme que a revisão fica pendente sem substituir o arquivo.
+4. Desative o automático e confirme que o agendamento é cancelado e os backups manuais continuam funcionando.
+
 ## 0.4.23 (build 27)
 
 Em Fotos, toque na miniatura para comparar o tamanho no celular com a cópia no OneDrive. O app busca o registro da mesma versão local e do mesmo destino, mesmo que o perfil da pasta tenha mudado. Mostra a economia quando a cópia é menor. Cada envio novo registra o perfil efetivo, o método da pasta e o modo manual ou automático. Dados ausentes em backups anteriores ficam ocultos.

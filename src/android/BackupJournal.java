@@ -10,6 +10,7 @@ import org.json.JSONArray;
 @CapacitorPlugin(name = "BackupJournal")
 public class BackupJournal extends Plugin {
     private SQLiteOpenHelper helper;
+    public void release() { if (helper != null) helper.close(); }
 
     @Override public void load() {
         helper = new SQLiteOpenHelper(getContext(), "cloudmedia-backup.db", null, 1) {

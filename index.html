@@ -131,10 +131,52 @@
     <dialog id="syncOptions">
       <h2>Sincronização e conflitos</h2>
       <label class="item">Backup automático<input id="autoMode" class="switch" type="checkbox" /></label>
-      <small
-        >Após 15 minutos com o app em primeiro plano. Abrir ou voltar ao app reinicia a contagem. Usa as pastas ativas e seus
-        métodos de envio.</small
-      >
+      <div id="autoFields" hidden>
+        <label class="item"
+          >Executar em segundo plano<input type="checkbox" class="switch" id="bgMode"
+        /></label>
+        <small id="scheduleHint"></small>
+        <label
+          >Frequência<select id="period">
+            <option value="15">A cada 15 minutos</option>
+            <option value="30">A cada 30 minutos</option>
+            <option value="60">A cada hora</option>
+            <option value="180">A cada 3 horas</option>
+            <option value="360">A cada 6 horas</option>
+            <option value="720">A cada 12 horas</option>
+            <option value="1440">A cada 24 horas</option>
+          </select></label
+        >
+        <label
+          >Rede para todos os backups<select id="scheduleNetwork">
+            <option value="wifi">Somente Wi-Fi</option>
+            <option value="mobile">Somente dados móveis</option>
+            <option value="both">Wi-Fi e dados móveis</option>
+          </select></label
+        >
+        <label class="item">Somente carregando<input type="checkbox" class="switch" id="chargeOnly" /></label>
+        <label
+          >Bateria mínima<select id="minBattery">
+            <option value="0">Sem limite</option>
+            <option value="10">10%</option>
+            <option value="20">20%</option>
+            <option value="30">30%</option>
+            <option value="50">50%</option>
+          </select></label
+        >
+        <label class="item">Limitar horário<input type="checkbox" class="switch" id="useWindow" /></label>
+        <div class="row" id="timeFields">
+          <label>Das<input type="time" id="fromTime" /></label
+          ><label>Até<input type="time" id="untilTime" /></label>
+        </div>
+        <label class="item"
+          >Notificar ao concluir<input type="checkbox" class="switch" id="notifyEnd"
+        /></label>
+        <small
+          >Na notificação do Android, expanda a barra de progresso para pausar, continuar ou cancelar.
+          Conflitos que exigem uma decisão ficam para o backup manual.</small
+        >
+      </div>
       <label>Conflitos no backup manual<select id="ruleManual"></select></label>
       <label>Conflitos no backup automático<select id="ruleAutomatic"></select></label>
       <small

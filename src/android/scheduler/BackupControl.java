@@ -1,0 +1,121 @@
+package br.com.cloudmediasaver.scheduler;
+
+import android.app.*;
+import android.content.*;
+import android.content.pm.*;
+import android.net.*;
+import android.os.*;
+import androidx.core.app.NotificationCompat;
+import androidx.work.ForegroundInfo;
+import com.getcapacitor.JSObject;
+import java.util.*;
+
+public final class BackupControl extends BroadcastReceiver {
+    static final String CHANNEL="cms_backup", END_CHANNEL="cms_result";
+    static final int ID=2401;
+    static volatile BackupControl active;
+    volatile boolean paused, cancelled;
+    final String token=UUID.randomUUID().toString();
+    volatile JSObject progress=new JSObject();
+    private Context context;
+    private long last;
+
+    static synchronized BackupControl acquire(Context c) {
+        if(active!=null)return null;
+        BackupControl run=new BackupControl();
+        run.context=c.getApplicationContext();
+        active=run;
+        return run;
+    }
+    static void channels(Context c) {
+        if(Build.VERSION.SDK_INT>=26) {
+            NotificationManager nm=c.getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Backup em andamento",NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(END_CHANNEL,"Resultado do backup",NotificationManager.IMPORTANCE_DEFAULT));
+        }
+    }
+    static boolean visible(Context c) {
+        if(Build.VERSION.SDK_INT>=33 && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)return false;
+        NotificationManager nm=c.getSystemService(NotificationManager.class);
+        if(Build.VERSION.SDK_INT>=24&&!nm.areNotificationsEnabled())return false;
+        return Build.VERSION.SDK_INT<26||nm.getNotificationChannel(CHANNEL)==null||nm.getNotificationChannel(CHANNEL).getImportance()!=NotificationManager.IMPORTANCE_NONE;
+    }
+    static String network(Context c) {
+        ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
+        NetworkCapabilities n=cm.getNetworkCapabilities(cm.getActiveNetwork());
+        if(n==null || !n.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))return "offline";
+        boolean w=n.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),m=n.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+        return w==m?"unknown":w?"wifi":"mobile";
+    }
+    static boolean eligible(Context c, JSObject p) {
+        String net=network(c),wanted=p.optString("network","both");
+        if("offline".equals(net)||(!"both".equals(wanted)&&!net.equals(wanted)))return false;
+        BatteryManager bm=c.getSystemService(BatteryManager.class);
+        if(p.optBoolean("charging")&&!bm.isCharging())return false;
+        int min=p.optInt("battery",0);
+        if(min>0&&bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)<min)return false;
+        Calendar now=Calendar.getInstance();
+        int t=now.get(Calendar.HOUR_OF_DAY)*60+now.get(Calendar.MINUTE);
+        int start=p.optInt("startMin"),end=p.optInt("endMin");
+        return start==end || (start<end?t>=start&&t<end:t>=start||t<end);
+    }
+    private PendingIntent open() {
+        Intent app=context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        return PendingIntent.getActivity(context,0,app,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+    private PendingIntent action(String name) {
+        Intent i=new Intent(context,BackupControl.class).setAction(name).putExtra("session",token);
+        return PendingIntent.getBroadcast(context,name.hashCode(),i,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+    @Override public void onReceive(Context c,Intent i){
+        BackupControl r=active;
+        if(r!=null&&r.token.equals(i.getStringExtra("session")))r.command(i.getAction());
+    }
+    void command(String action) {
+        if("cancel".equals(action)){cancelled=true;paused=false;}
+        if(!cancelled && ("pause".equals(action)||"resume".equals(action)))paused="pause".equals(action);
+        publish(progress,true);
+    }
+    Notification notification(){
+        JSObject p=progress;
+        int count=p.optInt("count"),pct=p.optInt("pct");
+        String title=cancelled?"Cancelando backup…":paused?"Backup pausado":"Backup em andamento";
+        String detail=count>0?p.optInt("done")+" de "+count+" arquivos · "+p.optInt("sent")+" enviados":"Preparando…";
+        String speed=p.optString("speed","");
+        if(!paused&&!speed.isEmpty()&&!"—".equals(speed))detail+=" · "+speed;
+        NotificationCompat.Builder builder=new NotificationCompat.Builder(context,CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_upload).setOnlyAlertOnce(true).setOngoing(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setContentIntent(open())
+            .setContentTitle(title+(count>0?" · "+pct+"%":"")).setContentText(detail)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(detail+"\n"+p.optString("stage","")+"\n"+p.optString("name","")))
+            .setProgress(100,pct,count==0);
+        if(!cancelled)builder.addAction(0,paused?"Continuar":"Pausar",action(paused?"resume":"pause"))
+            .addAction(0,"Cancelar",action("cancel"));
+        return builder.build();
+    }
+    ForegroundInfo foreground(){
+        return Build.VERSION.SDK_INT>=29?new ForegroundInfo(ID,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC):new ForegroundInfo(ID,notification());
+    }
+    synchronized void publish(JSObject data,boolean force) {
+        if(active!=this)return;
+        progress=data;
+        if(!force&&SystemClock.elapsedRealtime()-last<900)return;
+        last=SystemClock.elapsedRealtime();
+        try{if(visible(context))context.getSystemService(NotificationManager.class).notify(ID,notification());}
+        catch(SecurityException ignored){}
+    }
+    void finish(String summary,boolean notify){
+        synchronized(BackupControl.class){
+            if(active!=this)return;
+            active=null;
+            NotificationManager nm=context.getSystemService(NotificationManager.class);
+            nm.cancel(ID);
+            if(notify&&!summary.isEmpty()&&visible(context)){
+                try{nm.notify(ID+1,new NotificationCompat.Builder(context,END_CHANNEL)
+                    .setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle("CloudMediaSaver")
+                    .setContentText(summary).setStyle(new NotificationCompat.BigTextStyle().bigText(summary))
+                    .setAutoCancel(true).setContentIntent(open()).build());}catch(SecurityException ignored){}
+            }
+        }
+    }
+}
