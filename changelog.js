@@ -1,8 +1,13 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.21';
-export const APP_BUILD = 25;
+export const APP_VERSION = '0.4.22';
+export const APP_BUILD = 26;
 
 export const CHANGELOG = [
+  {version:'0.4.22',build:26,date:'2026-12-31',changes:[
+    'Abrir ou voltar ao app não inicia backup. O automático aguarda 15 minutos em primeiro plano.',
+    'Fila SQLite no Android com confirmação por item e retomada dos pendentes na próxima execução.',
+    'Verificação de conteúdo para vídeos, reconhecimento de alterações apenas nos metadados e proteção do original sem hash disponível.'
+  ]},
   {version:'0.4.21',build:25,date:'2026-12-31',changes:[
     'Vídeo Econômico em HD com AAC a 96 kbps, ajuste de sincronismo AAC no Otimizado e áudio configurável no Personalizado.',
     'Toque no nome para editar a pasta. A lixeira remove o vínculo após confirmação.',

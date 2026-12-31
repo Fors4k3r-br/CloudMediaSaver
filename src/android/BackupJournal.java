@@ -1,0 +1,65 @@
+package br.com.cloudmediasaver.backup;
+
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import com.getcapacitor.*;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import org.json.JSONArray;
+
+@CapacitorPlugin(name = "BackupJournal")
+public class BackupJournal extends Plugin {
+    private SQLiteOpenHelper helper;
+
+    @Override public void load() {
+        helper = new SQLiteOpenHelper(getContext(), "cloudmedia-backup.db", null, 1) {
+            @Override public void onCreate(SQLiteDatabase db) {
+                db.execSQL("CREATE TABLE jobs(account TEXT NOT NULL, signature TEXT NOT NULL, receipt TEXT, pending INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(account,signature))");
+            }
+            @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {}
+        };
+    }
+
+    // One transaction per batch. Only jobs still present in the active folder may run.
+    @PluginMethod public void stage(PluginCall call) {
+        try {
+            SQLiteDatabase db = helper.getWritableDatabase();
+            String account = call.getString("account");
+            JSONArray keys = call.getArray("keys");
+            JSArray rows = new JSArray();
+            db.beginTransaction();
+            try {
+                for (int i=0; i<keys.length(); i++) {
+                    String[] args = { account, keys.getString(i) };
+                    try (Cursor c = db.rawQuery("SELECT receipt,pending FROM jobs WHERE account=? AND signature=?", args)) {
+                        JSObject row = new JSObject();
+                        if (c.moveToFirst()) {
+                            if (!c.isNull(0)) row.put("receipt", c.getString(0));
+                            row.put("resume", c.getInt(1)==1);
+                        }
+                        rows.put(row);
+                    }
+                    db.execSQL("INSERT OR IGNORE INTO jobs(account,signature) VALUES (?,?)", args);
+                    db.execSQL("UPDATE jobs SET pending=1 WHERE account=? AND signature=? AND pending=0", args);
+                }
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+            call.resolve(new JSObject().put("rows", rows));
+        } catch (Exception e) { call.reject("Falha na fila SQLite", e); }
+    }
+
+    @PluginMethod public void finish(PluginCall call) {
+        try {
+            helper.getWritableDatabase().execSQL("UPDATE jobs SET receipt=?,pending=0 WHERE account=? AND signature=?",
+                new Object[]{call.getString("receipt"),call.getString("account"),call.getString("key")});
+            call.resolve();
+        } catch (Exception e) { call.reject("Falha ao confirmar o item no SQLite", e); }
+    }
+
+    @PluginMethod public void clear(PluginCall call) {
+        try {
+            helper.getWritableDatabase().delete("jobs","account=?",new String[]{call.getString("account")});
+            call.resolve();
+        } catch (Exception e) { call.reject("Falha ao limpar o histórico local", e); }
+    }
+}

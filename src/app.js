@@ -1,7 +1,8 @@
 import { rules, defaults as policyDefaults, permitted, decide, stamp, Changes } from './backupPolicy.js';
 import { createConflictPolicy } from './conflictPolicy.js';
 import { APP_VERSION, APP_BUILD } from '../changelog.js';
-import { registerPlugin } from '@capacitor/core';
+import { receipt, hasProof, identical, stageJobs, uploadDigest } from './receipt.js';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { compressPhoto } from './compress.js';
 import { restoreVideoDates } from './mp4Dates.js';
@@ -16,6 +17,7 @@ import {
   removeAccount,
 } from './providers/onedriveProvider.js';
 
+const journal = Capacitor.isNativePlatform() ? registerPlugin('BackupJournal') : null;
 const saf = registerPlugin('CloudMediaSaverSAF');
 const $ = (id) => document.getElementById(id);
 const el = (tag, props, ...children) => {
@@ -330,6 +332,13 @@ $('diagnostics').onclick = () =>
     line('info', $('version').textContent),
     line('folder', folders.folders.length + ' pastas configuradas'),
     line('cloud', accounts().length + ' contas'),
+    ...[current || history()[0]]
+      .filter((r) => r?.checked != null)
+      .map((r) =>
+        el('p', {
+          textContent: `Última execução • ${r.mode === 'automatic' ? 'Automática' : 'Manual'} · ${r.checked} envios validados por conteúdo · ${r.sizeOnly} por tamanho · ${r.matched} reconhecidos pela conferência individual · ${r.resumed} pendentes retomados`,
+        }),
+      ),
     ...((current || history()[0])?.notes || ['Nenhuma ocorrência registrada.']).map((t) =>
       el('p', { textContent: t }),
     ),
@@ -435,6 +444,7 @@ function accountOptions(a) {
     'Remover conta',
     close(() => {
       if (confirm('Remover esta conta do app?')) {
+        journal?.clear({ account: a.id }).catch(() => alert('Não foi possível limpar a fila local.'));
         removeAccount(a.id);
         renderAccounts();
       }
@@ -738,7 +748,10 @@ $('saveRules').onclick = () => {
     )
   )
     return;
-  if (setPrefs(next)) $('syncOptions').close();
+  if (setPrefs(next)) {
+    $('syncOptions').close();
+    scheduleAutomatic();
+  }
 };
 $('networkOptions').onclick = () => {
   $('networkMode').value = prefs.network;
@@ -767,14 +780,14 @@ async function watchNetwork(token) {
     if ($('collision').open) $('collision').close('cancel');
   }
 }
-let lastAuto = 0;
+let lastAuto = Date.now();
 async function autoBackup() {
   if (
     !prefs.auto ||
     current ||
     document.hidden ||
     document.querySelector('dialog[open]') ||
-    Date.now() - lastAuto < 60000
+    Date.now() - lastAuto < 900000
   )
     return;
   const pairs = folders.folders.filter(
@@ -782,14 +795,24 @@ async function autoBackup() {
   );
   if (pairs.length && (await allowed()) && !current && !document.hidden && prefs.auto) {
     lastAuto = Date.now();
-    run(pairs, 'automatic');
+    await run(pairs, 'automatic');
   }
 }
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) setTimeout(autoBackup, 1500);
-});
-setInterval(autoBackup, 900000);
-setTimeout(autoBackup, 2500);
+// Opening or resuming the app must never dispatch a backup.
+let automaticTimer;
+function scheduleAutomatic() {
+  clearTimeout(automaticTimer);
+  if (document.hidden || !prefs.auto) return;
+  automaticTimer = setTimeout(async () => {
+    try {
+      await autoBackup();
+    } finally {
+      scheduleAutomatic();
+    }
+  }, 900000);
+}
+document.addEventListener('visibilitychange', scheduleAutomatic);
+scheduleAutomatic();
 function removePair(pair) {
   if (
     current ||
@@ -1098,7 +1121,7 @@ function login() {
 }
 $('login').onclick = login;
 video.addListener('progress', (e) => step({ stage: `Comprimindo vídeo: ${e.percent}%` })).catch(() => {});
-async function syncFile(pair, info, dedup, resolveConflict, index, rule) {
+async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   const profile = quality(pair);
   await checkpoint();
   const signature = stamp(pair, info, profile);
@@ -1136,12 +1159,65 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule) {
   const remember = (id, tag, extra = {}) => {
     if (cacheable) index.remember(signature, { id, tag, ...local, ...extra });
   };
+  async function confirmItem(item, kept, extra = {}) {
+    if (cacheable) {
+      remember(item.id, item.eTag, { ...extra, kept });
+      if (!journal && index.ready && index.save() === false) log('Índice incremental indisponível.');
+    }
+    if (!kept && item.eTag && (cacheable || !isVideo) && !dedup.markSaved(key, item.id, item.eTag))
+      log('O índice de envios não pôde ser salvo.');
+    if (journal)
+      await journal.finish({
+        account: pair.accountId,
+        key: signature,
+        receipt: JSON.stringify(receipt(item, kept)),
+      });
+  }
   const sentId = dedup.remoteId(key);
-  if (sentId && (await drive.exists(pair.accountId, sentId, dedup.tag(key)))) {
-    const prior = index.rows.get(signature);
-    if (!prior || prior.id !== sentId || prior.tag !== dedup.tag(key) || prior.kept)
-      remember(sentId, dedup.tag(key), { unknown: true });
-    return total.skipped++;
+  const saved = cacheable ? job.record : null;
+  const known = saved?.id ? saved : { id: sentId, tag: dedup.tag(key) };
+  if (known.id && (cacheable || !isVideo)) {
+    const item = await drive.itemById(pair.accountId, known.id);
+    await checkpoint();
+    if (hasProof(known, item, rule)) {
+      const prior = index.rows.get(signature);
+      current.matched++;
+      await confirmItem(item, known.kept, { unknown: !prior || prior.unknown, original: prior?.original });
+      return total.skipped++;
+    }
+  }
+  // A legacy or untracked collision in automatic mode should not start the encoder.
+  let preflight, earlyAction;
+  if (
+    isVideo &&
+    current.mode === 'automatic' &&
+    ['ask', 'keep'].includes(rule) &&
+    (path === mp4 || !videoLimits(profile))
+  ) {
+    preflight = await drive.findUploaded(pair.accountId, path);
+    await checkpoint();
+    if (preflight) {
+      earlyAction =
+        rule === 'keep'
+          ? 'keep'
+          : await resolveConflict(
+              path +
+                ' • Na nuvem: ' +
+                mb(preflight.size) +
+                ' • Original no celular: ' +
+                mb(info.size) +
+                ' • Vídeo ainda não comprimido.',
+              preflight,
+            );
+      if (earlyAction === 'cancel') {
+        $('cancel').click();
+        return;
+      }
+      if (earlyAction === 'keep') {
+        await confirmItem(preflight, rule);
+        return total.skipped++;
+      }
+    }
   }
   let reason = 'Original solicitado',
     replace = null;
@@ -1201,18 +1277,17 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule) {
     const remote = await drive.findUploaded(pair.accountId, path);
     await checkpoint();
     if (remote) {
-      if (!isVideo && remote.size === blob.size && remote.file?.hashes?.sha1Hash) {
-        const digest = await crypto.subtle.digest('SHA-1', await blob.arrayBuffer());
-        const hex = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('');
-        if (hex === remote.file.hashes.sha1Hash.toLowerCase()) {
-          remember(remote.id, remote.eTag);
-          dedup.markSaved(key, remote.id, remote.eTag);
-          return total.skipped++;
-        }
+      if (await identical(blob, remote, checkpoint)) {
+        current.matched++;
+        await confirmItem(remote);
+        return total.skipped++;
       }
       await checkpoint();
       const previous = index.byId.get(remote.id);
-      let action = decide(rule, remote, local, previous?.unknown || previous?.kept ? null : previous);
+      let action =
+        earlyAction && preflight.id === remote.id && preflight.eTag && preflight.eTag === remote.eTag
+          ? earlyAction
+          : decide(rule, remote, local, previous?.unknown || previous?.kept ? null : previous);
       if (action === 'ask')
         action = await resolveConflict(
           path + ' • Na nuvem: ' + mb(remote.size) + ' • Novo envio: ' + mb(blob.size),
@@ -1223,7 +1298,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule) {
         return;
       }
       if (action === 'keep') {
-        remember(remote.id, remote.eTag, { kept: rule });
+        await confirmItem(remote, rule);
         log(path + ' • Versão existente mantida por escolha do usuário.');
         return total.skipped++;
       }
@@ -1235,6 +1310,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule) {
       stage: isVideo ? 'Enviando vídeo' : 'Enviando foto',
       started: Math.max(0.001, (Date.now() - current.start - pausedMs) / 1000),
     });
+    const digest = uploadDigest();
     const item = await drive.uploadFile(pair.accountId, blob, path, info.lastModified, {
       signal: controller.signal,
       replace,
@@ -1242,13 +1318,23 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule) {
         await watchNetwork(controller);
         await checkpoint();
       },
+      onChunk: digest.add,
       onBytes: (bytes) => step({ bytes }),
     });
     if (!item.id || item.size !== blob.size) throw new Error('Envio não confirmado pelo OneDrive');
     if (replace) dedup.forgetRemote(replace.id);
-    if (reason !== 'Original mantido por falha na conversão') remember(item.id, item.eTag);
-    if (reason !== 'Original mantido por falha na conversão' && !dedup.markSaved(key, item.id, item.eTag))
-      log('O índice de envios não pôde ser salvo.');
+    const confirmed = item.eTag && item.file?.hashes ? item : await drive.itemById(pair.accountId, item.id);
+    if (!confirmed || confirmed.size !== blob.size || (item.eTag && confirmed.eTag !== item.eTag))
+      throw new Error('A versão enviada não pôde ser confirmada. Original mantido.');
+    const hashes = confirmed.file?.hashes;
+    const verify = digest.check(hashes);
+    if (verify !== null) {
+      step({ stage: 'Conferindo integridade do envio' });
+      if (!verify) throw new Error('Conteúdo divergente no OneDrive. Original mantido.');
+    }
+    if (verify) current.checked++;
+    else current.sizeOnly++;
+    await confirmItem(confirmed);
     total.sent++;
     current.files.push({
       name: info.relativePath,
@@ -1273,7 +1359,8 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule) {
     await checkpoint();
     // Só apaga o que acabou de ser enviado e cujo tamanho o OneDrive confirmou.
     if (!cancelled && pair.method === UPLOAD_DELETE) {
-      if (item.size === blob.size && (await saf.deleteUri({ uri: info.uri })).ok) total.deleted++;
+      if (!verify) log(info.relativePath + ' • Original mantido. OneDrive sem hash compatível.');
+      else if (item.size === blob.size && (await saf.deleteUri({ uri: info.uri })).ok) total.deleted++;
       else log(`${info.relativePath}: mantido no celular (envio não conferido)`);
     }
   } finally {
@@ -1295,7 +1382,18 @@ async function run(pairs, mode = 'manual') {
     fast = prefs.fast;
   const indexes = new Map();
   const resolveConflict = createConflictPolicy(askConflict);
-  current = { mode, start: Date.now(), end: null, summary: '', files: [], notes: [] };
+  current = {
+    mode,
+    checked: 0,
+    sizeOnly: 0,
+    matched: 0,
+    resumed: 0,
+    start: Date.now(),
+    end: null,
+    summary: '',
+    files: [],
+    notes: [],
+  };
   $('log').replaceChildren();
   $('sync').disabled = true;
   persist();
@@ -1351,10 +1449,27 @@ async function run(pairs, mode = 'manual') {
       const dedup = new DedupStore({ providerId: `onedrive:${pair.accountId}:${pair.remote}` });
       try {
         const { files } = await saf.listFiles({ treeUri: pair.uri, recursive: pair.includeSubdirectories });
+        const jobs = [];
         for (const info of files) {
-          if (/^(image|video)\//.test(info.mimeType) && folders.shouldProcessEntry(pair, info.relativePath))
-            queue.push({ pair, info, dedup });
+          if (!/^(image|video)\//.test(info.mimeType) || !folders.shouldProcessEntry(pair, info.relativePath))
+            continue;
+          const signature = stamp(pair, info, quality(pair));
+          if (
+            info.size > 0 &&
+            info.lastModified > 0 &&
+            indexes.get(pair.accountId).matches(signature, rule)
+          ) {
+            total.skipped++;
+            continue;
+          }
+          jobs.push({ pair, info, dedup, signature });
         }
+        if (journal) await stageJobs(journal, pair.accountId, jobs);
+        for (const job of jobs) {
+          if (job.resume) current.resumed++;
+          queue.push(job);
+        }
+
         read.push(pair);
       } catch (error) {
         total.errors++;
@@ -1362,10 +1477,11 @@ async function run(pairs, mode = 'manual') {
       }
     }
     step({ count: queue.length, start: Date.now() });
-    for (const { pair, info, dedup } of queue) {
+    for (const job of queue) {
+      const { pair, info, dedup } = job;
       if (cancelled) break;
       try {
-        await syncFile(pair, info, dedup, resolveConflict, indexes.get(pair.accountId), rule);
+        await syncFile(pair, info, dedup, resolveConflict, indexes.get(pair.accountId), rule, job);
       } catch (error) {
         if (cancelled) break;
         total.errors++;
@@ -1388,6 +1504,8 @@ async function run(pairs, mode = 'manual') {
     progress = null;
     $('progress-card').hidden = true;
     $('sync').disabled = false;
+    lastAuto = Date.now();
+    scheduleAutomatic();
     current.end = Date.now();
     persist();
     current = null;

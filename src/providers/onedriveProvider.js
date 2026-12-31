@@ -168,19 +168,22 @@ export const onedriveProvider = {
   },
 
   /** Confirma que o item enviado continua no OneDrive (fora da lixeira). */
-  async exists(account, id, tag) {
-    const res = await fetch(`${DRIVE}/items/${encodeURIComponent(id)}?$select=id,deleted,eTag`, {
-      headers: { Authorization: `Bearer ${await access(account)}` },
-    });
+  async itemById(account, id) {
+    const res = await fetch(
+      `${DRIVE}/items/${encodeURIComponent(id)}?$select=id,deleted,eTag,cTag,size,file`,
+      {
+        headers: { Authorization: `Bearer ${await access(account)}` },
+      },
+    );
     if (res.status === 404) return false;
     if (!res.ok) throw await failure('Não foi possível consultar o OneDrive', res);
     const remote = await res.json();
-    return !remote.deleted && (!tag || remote.eTag === tag);
+    return remote.deleted ? null : remote;
   },
 
   /** Colisão de caminho não comprova que o conteúdo seja o mesmo. */
   async findUploaded(account, path) {
-    const res = await fetch(`${DRIVE}/root:/${encode(path)}?$select=id,eTag,size,file`, {
+    const res = await fetch(`${DRIVE}/root:/${encode(path)}?$select=id,eTag,cTag,size,file`, {
       headers: { Authorization: `Bearer ${await access(account)}` },
     });
     if (res.status === 404) return null;
@@ -191,7 +194,13 @@ export const onedriveProvider = {
   },
 
   /** Retorna o item criado ({ id, size }). */
-  async uploadFile(account, blob, path, lastModified, { signal, checkpoint, onBytes, replace } = {}) {
+  async uploadFile(
+    account,
+    blob,
+    path,
+    lastModified,
+    { signal, checkpoint, onChunk, onBytes, replace } = {},
+  ) {
     if (!blob.size) throw new Error('Arquivo vazio');
     const token = await access(account);
     if (replace && (!replace.id || !replace.eTag)) throw new Error('Versão remota não confirmada.');
@@ -211,6 +220,7 @@ export const onedriveProvider = {
       await checkpoint?.();
       const end = Math.min(at + CHUNK, blob.size);
       const body = await blob.slice(at, end);
+      await onChunk?.(body);
       await checkpoint?.();
       const res = await fetch(uploadUrl, {
         signal,

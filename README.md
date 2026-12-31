@@ -6,6 +6,14 @@ APK: workflow "APK de teste".
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
+## 0.4.22 (build 26)
+
+- Abrir o app ou voltar do segundo plano reinicia a espera de 15 minutos. Não há disparo imediato. O botão manual continua disponível. A preferência do automático é mantida.
+- A fila do Android usa SQLite para registrar pendências e confirmações por conta, arquivo, destino e perfil. A cada execução o app cruza a fila com as pastas ativas e dá prioridade aos pendentes dentro de cada pasta. Um envio incompleto recomeça pelo arquivo, sem retomada parcial de bytes. O índice incremental e o histórico da versão anterior continuam disponíveis.
+- A confirmação usa a versão do item, a versão do conteúdo ou um hash fornecido pelo OneDrive. Nome e tamanho iguais são insuficientes. Para vídeos MP4 sem confirmação anterior, o automático com “Sempre perguntar” consulta o destino antes de comprimir. O manual pode comprimir uma vez para comparar o conteúdo. Use “Manter a versão existente” se quiser conservar a cópia remota em um conflito. Cancelar não confirma a cópia.
+- Os hashes SHA-1 e SHA-256 são calculados nos blocos do envio. No modo “Enviar e excluir”, se o OneDrive não retornar um desses valores ou houver divergência, o original fica no aparelho. Em Menu → Diagnóstico há contagens da última execução.
+- Teste de regressão sugerido no Android com uma pasta de teste em “Envio apenas”. Envie um vídeo, feche e reabra o app. Confirme que o backup não dispara imediatamente. Execute o backup manual duas vezes sem mudar o perfil. Na segunda conferência, espere zero envios e nenhuma recompressão. Confira também o retorno do segundo plano e o histórico.
+ 
 ## 0.4.21 (build 25)
 
 - Em Pastas, toque no nome para editar ou na lixeira para remover o vínculo sem apagar mídias.

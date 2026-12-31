@@ -7,6 +7,7 @@ fs.writeFileSync(`${java}/app/MainActivity.java`, `package br.com.cloudmediasave
 
 import android.os.Bundle;
 import br.com.cloudmediasaver.video.VideoPlugin;
+import br.com.cloudmediasaver.backup.BackupJournal;
 import br.com.cloudmediasaver.saf.CloudMediaSaverSAFPlugin;
 import com.getcapacitor.BridgeActivity;
 
@@ -15,10 +16,13 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle state) {
         registerPlugin(CloudMediaSaverSAFPlugin.class);
         registerPlugin(VideoPlugin.class);
+        registerPlugin(BackupJournal.class);
         super.onCreate(state);
     }
 }
 `);
+fs.mkdirSync(`${java}/backup`, { recursive: true });
+fs.copyFileSync("src/android/BackupJournal.java", `${java}/backup/BackupJournal.java`);
 fs.mkdirSync(`${java}/video`, { recursive: true });
 fs.copyFileSync('src/android/VideoPlugin.java', `${java}/video/VideoPlugin.java`);
 fs.copyFileSync('src/android/AudioAlignment.java', `${java}/video/AudioAlignment.java`);
