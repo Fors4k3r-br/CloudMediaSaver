@@ -1,3 +1,4 @@
+import { formatSize, savedQuality, lookupDetails, checkedCopy } from './mediaDetails.js';
 import { rules, defaults as policyDefaults, permitted, decide, stamp, Changes } from './backupPolicy.js';
 import { createConflictPolicy } from './conflictPolicy.js';
 import { APP_VERSION, APP_BUILD } from '../changelog.js';
@@ -584,8 +585,93 @@ function tile(f, click, small = false) {
   } else if (!f.thumb) t.append(icon('image'));
   return t;
 }
+function mediaRow(symbol, title, value) {
+  return el(
+    'div',
+    { className: 'mediaRow' },
+    symbol,
+    el('span', { textContent: title }),
+    el('strong', { textContent: value }),
+  );
+}
+function copyCard(f, record, caption) {
+  const box = el('section', { className: 'copyCard' });
+  function render(r) {
+    box.replaceChildren(mediaRow(cloud(), 'OneDrive', r.missing ? 'Cópia não encontrada' : formatSize(r.size)));
+    if (caption) box.append(el('small', { textContent: caption }));
+    const label = savedQuality(r);
+    if (label) box.append(mediaRow(icon('settings'), 'Qualidade', label));
+    if (r.method)
+      box.append(
+        mediaRow(icon('upload'), 'Método', r.method === UPLOAD_DELETE ? 'Enviar e excluir' : 'Envio apenas'),
+      );
+    if (r.mode)
+      box.append(mediaRow(icon('clock'), 'Backup', r.mode === 'automatic' ? 'Automático' : 'Manual'));
+    const before = f.size ?? f.before;
+    if (r.size > 0 && before > r.size && !r.kept && r.id) {
+      const pct = (((before - r.size) * 100) / before).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+      box.append(
+        el('div', {
+          className: 'saving',
+          textContent: formatSize(before - r.size) + ' de economia (' + pct + '%)',
+        }),
+      );
+    }
+    if (r.status) box.append(el('small', { textContent: r.status }));
+  }
+  render(record);
+  box.render = render;
+  return box;
+}
+async function galleryDetails(f, container) {
+  const groups = await Promise.all(
+    f.targets.map(async ({ pair, relativePath }) => {
+      try {
+        return { pair, records: await lookupDetails(pair, { ...f, relativePath }, journal) };
+      } catch {
+        return { pair, records: [], failed: true };
+      }
+    }),
+  );
+  if (!container.isConnected || !$('info').open) return;
+  container.replaceChildren();
+  const requests = [];
+  for (const { pair, records, failed } of groups) {
+    const caption =
+      groups.length > 1
+        ? pair.name + ' · ' + (accounts().find((a) => a.id === pair.accountId)?.email || pair.remote)
+        : '';
+    if (!records.length) {
+      container.append(
+        mediaRow(cloud(), 'OneDrive', failed ? 'Histórico indisponível' : 'Sem backup confirmado'),
+      );
+      if (caption) container.append(el('small', { textContent: caption }));
+    }
+    for (const r of records) {
+      const cached = {
+        ...r,
+        status: r.kept ? 'Versão existente mantida · histórico local' : 'Última confirmação local',
+      };
+      const box = copyCard(f, cached, caption);
+      container.append(box);
+      requests.push(async () => {
+        if (!box.isConnected || !$('info').open) return;
+        box.render({ ...cached, status: 'Conferindo no OneDrive…' });
+        try {
+          const item = await drive.itemById(pair.accountId, r.id);
+          box.render(checkedCopy(r, item));
+        } catch {
+          box.render({ ...cached, status: 'Sem conexão com o OneDrive · histórico local' });
+        }
+      });
+    }
+  }
+  if (requests.length && navigator.onLine && (await allowed())) {
+    for (const check of requests) await check();
+  }
+}
 function inspect(f) {
-  const photo = el('img', { alt: '', hidden: !f.thumb });
+  const photo = el('img', { className: 'mediaPreview', alt: '', hidden: !f.thumb });
   if (f.thumb) photo.src = f.thumb;
   if (f.uri)
     thumbnailUri(f.uri, 960).then((src) => {
@@ -594,14 +680,23 @@ function inspect(f) {
         photo.hidden = false;
       }
     });
-  panel(
-    f.name,
-    photo,
-    line(isVideo(f) ? 'video' : 'image', mb(f.size ?? f.before)),
-    f.after
-      ? line('cloud', 'Enviado: ' + mb(f.after))
-      : line('clock', 'Modificado em ' + when(f.lastModified)),
+  const details = el('div', { className: 'mediaDetails' });
+  const copies = el('div', { ariaLive: 'polite' });
+  details.append(
+    mediaRow(icon('phone'), f.uri ? 'No dispositivo' : 'Antes do envio', formatSize(f.size ?? f.before)),
+    copies,
   );
+  if (f.lastModified) details.append(el('small', { textContent: 'Modificado em ' + when(f.lastModified) }));
+  panel(f.name, photo, details);
+  if (f.targets) {
+    copies.append(mediaRow(cloud(), 'OneDrive', 'Consultando…'));
+    galleryDetails(f, copies).catch(() => {
+      copies.textContent = 'Não foi possível consultar o histórico.';
+    });
+  } else
+    copies.append(
+      copyCard(f, { ...f.details, size: f.after, id: 'history', status: f.reason || 'Histórico do envio' }),
+    );
 }
 async function gallery() {
   if (!folders.folders.length) {
@@ -615,12 +710,21 @@ async function gallery() {
   }
   if (!items) {
     $('source').textContent = 'Lendo pastas…';
-    const request = (loading ??= Promise.allSettled(folders.folders.map(list)));
+    const request = (loading ??= Promise.allSettled(
+      folders.folders.map(async (pair) => ({ pair, files: await list(pair) })),
+    ));
     const results = await request;
     if (request !== loading) return;
-    items = [...new Map(results.flatMap((r) => r.value || []).map((f) => [f.uri, f])).values()].sort(
-      (a, b) => b.lastModified - a.lastModified,
-    );
+    const grouped = new Map();
+    for (const result of results) {
+      if (result.status !== 'fulfilled') continue;
+      const { pair, files } = result.value;
+      for (const f of files) {
+        if (!grouped.has(f.uri)) grouped.set(f.uri, { ...f, targets: [] });
+        grouped.get(f.uri).targets.push({ pair, relativePath: f.relativePath });
+      }
+    }
+    items = [...grouped.values()].sort((a, b) => b.lastModified - a.lastModified);
     $('source').textContent = results.some((r) => r.status === 'rejected')
       ? 'Não foi possível ler todas as pastas.'
       : 'Pastas locais • por data de modificação';
@@ -1160,8 +1264,9 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     if (cacheable) index.remember(signature, { id, tag, ...local, ...extra });
   };
   async function confirmItem(item, kept, extra = {}) {
+    const details = { ...local, ...extra, ...receipt(item, kept), checkedAt: Date.now() };
     if (cacheable) {
-      remember(item.id, item.eTag, { ...extra, kept });
+      remember(item.id, item.eTag, details);
       if (!journal && index.ready && index.save() === false) log('Índice incremental indisponível.');
     }
     if (!kept && item.eTag && (cacheable || !isVideo) && !dedup.markSaved(key, item.id, item.eTag))
@@ -1170,7 +1275,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       await journal.finish({
         account: pair.accountId,
         key: signature,
-        receipt: JSON.stringify(receipt(item, kept)),
+        receipt: JSON.stringify(details),
       });
   }
   const sentId = dedup.remoteId(key);
@@ -1180,9 +1285,15 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     const item = await drive.itemById(pair.accountId, known.id);
     await checkpoint();
     if (hasProof(known, item, rule)) {
-      const prior = index.rows.get(signature);
+      const prior = saved?.profile ? saved : index.rows.get(signature);
       current.matched++;
-      await confirmItem(item, known.kept, { unknown: !prior || prior.unknown, original: prior?.original });
+      await confirmItem(item, known.kept, {
+        unknown: !prior || prior.unknown,
+        original: prior?.original,
+        profile: prior?.profile || profile,
+        method: prior?.method,
+        mode: prior?.mode,
+      });
       return total.skipped++;
     }
   }
@@ -1334,12 +1445,20 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     }
     if (verify) current.checked++;
     else current.sizeOnly++;
-    await confirmItem(confirmed);
+    const details = {
+      profile,
+      mime: info.mimeType,
+      original: local.original,
+      method: pair.method || 'upload',
+      mode: current.mode,
+    };
+    await confirmItem(confirmed, undefined, details);
     total.sent++;
     current.files.push({
       name: info.relativePath,
       before: info.size,
       after: blob.size,
+      details,
       reason,
       pairId: pair.id,
       thumb: current.files.length < 200 ? await thumb : '',

@@ -1,8 +1,12 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.22';
-export const APP_BUILD = 26;
+export const APP_VERSION = '0.4.23';
+export const APP_BUILD = 27;
 
 export const CHANGELOG = [
+  {version:'0.4.23',build:27,date:'2026-12-31',changes:[
+    'Fotos mostra os tamanhos no aparelho e no OneDrive, com a economia em bytes e percentual.',
+    'Perfis, método da pasta e modo de backup registrados no envio. Consulta individual da cópia com histórico offline.'
+  ]},
   {version:'0.4.22',build:26,date:'2026-12-31',changes:[
     'Abrir ou voltar ao app não inicia backup. O automático aguarda 15 minutos em primeiro plano.',
     'Fila SQLite no Android com confirmação por item e retomada dos pendentes na próxima execução.',

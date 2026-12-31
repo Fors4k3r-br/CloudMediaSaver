@@ -693,3 +693,52 @@ dialog > button[data-close] {
 #syncOptions small {
   margin-bottom: 12px;
 }
+
+#body .mediaPreview {
+  display: block;
+  max-height: clamp(125px, 90dvh - 466px, 40dvh);
+  object-fit: contain;
+  background: var(--bg);
+  margin-bottom: 12px;
+}
+.mediaDetails {
+  margin-bottom: 16px;
+}
+.mediaDetails small {
+  display: block;
+  margin: 6px 0 10px;
+  font-size: 0.8rem;
+}
+.mediaRow {
+  display: grid;
+  grid-template-columns: 22px auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  font-size: 0.91rem;
+}
+.mediaRow strong {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.mediaRow svg,
+.mediaRow .drive {
+  width: 21px;
+  height: 20px;
+  color: var(--accent);
+}
+.copyCard {
+  min-height: 0;
+  border-top: 1px solid var(--border);
+  margin: 2px 0 8px;
+}
+.saving {
+  border-radius: 10px;
+  background: var(--mint);
+  color: var(--accent);
+  font-weight: 650;
+  font-size: 0.9rem;
+  text-align: center;
+  padding: 9px;
+  margin: 6px 0;
+}

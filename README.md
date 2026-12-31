@@ -6,6 +6,12 @@ APK: workflow "APK de teste".
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
+## 0.4.23 (build 27)
+
+Em Fotos, toque na miniatura para comparar o tamanho no celular com a cópia no OneDrive. O app busca o registro da mesma versão local e do mesmo destino, mesmo que o perfil da pasta tenha mudado. Mostra a economia quando a cópia é menor. Cada envio novo registra o perfil efetivo, o método da pasta e o modo manual ou automático. Dados ausentes em backups anteriores ficam ocultos.
+
+Ao abrir os detalhes, somente os itens vinculados à mídia selecionada são consultados no OneDrive, se a rede permitir. A consulta lê metadados, sem baixar a mídia ou iniciar backup. Sem rede, o painel identifica a última confirmação local. Se a cópia tiver mudado ou sido excluída, o perfil antigo deixa de ser exibido para ela. O histórico local sem vínculo confiável não é associado pelo nome.
+
 ## 0.4.22 (build 26)
 
 - Abrir o app ou voltar do segundo plano reinicia a espera de 15 minutos. Não há disparo imediato. O botão manual continua disponível. A preferência do automático é mantida.

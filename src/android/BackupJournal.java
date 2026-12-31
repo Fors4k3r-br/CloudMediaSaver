@@ -56,6 +56,24 @@ public class BackupJournal extends Plugin {
         } catch (Exception e) { call.reject("Falha ao confirmar o item no SQLite", e); }
     }
 
+    // Range lookup on the existing composite key. Never mark a gallery item as pending.
+    @PluginMethod public void lookup(PluginCall call) {
+        String prefix = call.getString("prefix");
+        if (prefix == null || !prefix.endsWith(",")) {
+            call.reject("Identificador inválido");
+            return;
+        }
+        String end = prefix.substring(0,prefix.length()-1) + "-";
+        String sql = "SELECT signature,receipt FROM jobs WHERE account=? AND signature>=? AND signature<? AND receipt IS NOT NULL";
+        try (Cursor c = helper.getReadableDatabase().rawQuery(sql,new String[]{call.getString("account"),prefix,end})) {
+            JSArray rows = new JSArray();
+            while (c.moveToNext()) {
+                rows.put(new JSObject().put("key",c.getString(0)).put("receipt",c.getString(1)));
+            }
+            call.resolve(new JSObject().put("rows",rows));
+        } catch (Exception e) { call.reject("Falha ao consultar o backup",e); }
+    }
+
     @PluginMethod public void clear(PluginCall call) {
         try {
             helper.getWritableDatabase().delete("jobs","account=?",new String[]{call.getString("account")});
