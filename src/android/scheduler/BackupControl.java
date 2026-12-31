@@ -15,13 +15,34 @@ public final class BackupControl extends BroadcastReceiver {
     static final int ID=2401;
     static volatile BackupControl active;
     volatile boolean paused, cancelled;
+    volatile JSObject manualPolicy,question;
+    private com.getcapacitor.PluginCall waiting;
+    static String held(Context c){
+        return c.getSharedPreferences("cms_work",Context.MODE_PRIVATE).getString("heldManual",null);
+    }
+    static void hold(Context c,String value){
+        c.getSharedPreferences("cms_work",Context.MODE_PRIVATE).edit().putString("heldManual",value).commit();
+    }
+    synchronized void ask(JSObject q,com.getcapacitor.PluginCall call){
+        if(cancelled||active!=this){call.resolve(new JSObject().put("action","cancel"));return;}
+        waiting=call;
+        question=q.put("key",UUID.randomUUID().toString());
+        publish(progress,true);
+    }
+    synchronized void answer(JSObject result){
+        if(waiting==null||!question.optString("key").equals(result.optString("key")))return;
+        question=null;
+        waiting.resolve(result);
+        waiting=null;
+        publish(progress,true);
+    }
     final String token=UUID.randomUUID().toString();
     volatile JSObject progress=new JSObject();
     private Context context;
     private long last;
 
     static synchronized BackupControl acquire(Context c) {
-        if(active!=null)return null;
+        if(active!=null||held(c)!=null)return null;
         BackupControl run=new BackupControl();
         run.context=c.getApplicationContext();
         active=run;
@@ -71,9 +92,15 @@ public final class BackupControl extends BroadcastReceiver {
         BackupControl r=active;
         if(r!=null&&r.token.equals(i.getStringExtra("session")))r.command(i.getAction());
     }
-    void command(String action) {
+    synchronized void command(String action) {
+        if(active!=this)return;
+        if(manualPolicy!=null&&!cancelled){
+            if("pause".equals(action))hold(context,manualPolicy.toString());
+            if("resume".equals(action)||"cancel".equals(action))hold(context,null);
+        }
         if("cancel".equals(action)){cancelled=true;paused=false;}
         if(!cancelled && ("pause".equals(action)||"resume".equals(action)))paused="pause".equals(action);
+        if(cancelled&&waiting!=null)answer(new JSObject().put("key",question.optString("key")).put("action","cancel"));
         publish(progress,true);
     }
     Notification notification(){
@@ -81,6 +108,7 @@ public final class BackupControl extends BroadcastReceiver {
         int count=p.optInt("count"),pct=p.optInt("pct");
         String title=cancelled?"Cancelando backup…":paused?"Backup pausado":"Backup em andamento";
         String detail=count>0?p.optInt("done")+" de "+count+" arquivos · "+p.optInt("sent")+" enviados":"Preparando…";
+        if(question!=null){title="Arquivo já existente";detail="Toque para decidir no aplicativo";}
         String speed=p.optString("speed","");
         if(!paused&&!speed.isEmpty()&&!"—".equals(speed))detail+=" · "+speed;
         NotificationCompat.Builder builder=new NotificationCompat.Builder(context,CHANNEL)

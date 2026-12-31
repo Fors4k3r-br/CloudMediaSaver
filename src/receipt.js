@@ -48,6 +48,7 @@ export async function stageJobs(journal, account, jobs) {
     const { rows } = await journal.stage({ account, keys: batch.map((j) => j.signature) });
     batch.forEach((j, n) => {
       j.resume = rows[n].resume === true;
+      if (rows[n].upload) j.upload = JSON.parse(rows[n].upload);
       if (rows[n].receipt) j.record = JSON.parse(rows[n].receipt);
     });
   }
@@ -55,9 +56,19 @@ export async function stageJobs(journal, account, jobs) {
 }
 
 export function uploadDigest() {
-  const s1 = sha1.create(),
+  let s1 = sha1.create(),
     s2 = sha256.create();
   return {
+    reset() {
+      s1 = sha1.create();
+      s2 = sha256.create();
+    },
+    snapshot() {
+      return bytesToHex(s2.clone().digest());
+    },
+    snapshotSha1() {
+      return bytesToHex(s1.clone().digest());
+    },
     async add(chunk) {
       const bytes = new Uint8Array(await chunk.arrayBuffer());
       s1.update(bytes);

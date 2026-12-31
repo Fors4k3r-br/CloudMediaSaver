@@ -13,11 +13,11 @@ public class BackupJournal extends Plugin {
     public void release() { if (helper != null) helper.close(); }
 
     @Override public void load() {
-        helper = new SQLiteOpenHelper(getContext(), "cloudmedia-backup.db", null, 1) {
+        helper = new SQLiteOpenHelper(getContext(), "cloudmedia-backup.db", null, 2) {
             @Override public void onCreate(SQLiteDatabase db) {
-                db.execSQL("CREATE TABLE jobs(account TEXT NOT NULL, signature TEXT NOT NULL, receipt TEXT, pending INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(account,signature))");
+                db.execSQL("CREATE TABLE jobs(account TEXT NOT NULL, signature TEXT NOT NULL, receipt TEXT, upload TEXT, pending INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(account,signature))");
             }
-            @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {}
+            @Override public void onUpgrade(SQLiteDatabase db, int from, int to) { if(from<2)db.execSQL("ALTER TABLE jobs ADD COLUMN upload TEXT"); }
         };
     }
 
@@ -32,10 +32,21 @@ public class BackupJournal extends Plugin {
             try {
                 for (int i=0; i<keys.length(); i++) {
                     String[] args = { account, keys.getString(i) };
-                    try (Cursor c = db.rawQuery("SELECT receipt,pending FROM jobs WHERE account=? AND signature=?", args)) {
+                    try (Cursor c = db.rawQuery("SELECT receipt,pending,upload FROM jobs WHERE account=? AND signature=?", args)) {
                         JSObject row = new JSObject();
                         if (c.moveToFirst()) {
                             if (!c.isNull(0)) row.put("receipt", c.getString(0));
+                            if(!c.isNull(2)) {
+                                JSObject upload=new JSObject(c.getString(2));
+                                org.json.JSONObject temp=upload.optJSONObject("temp");
+                                if(temp!=null){
+                                    java.io.File file=new java.io.File(android.net.Uri.parse(temp.getString("uri")).getPath()).getCanonicalFile();
+                                    if(!file.getParentFile().equals(getContext().getCacheDir().getCanonicalFile()) ||
+                                       !file.getName().startsWith("cps_") || !file.isFile() || file.length()!=temp.optLong("size"))
+                                        upload.remove("temp");
+                                }
+                                row.put("upload",upload.toString());
+                            }
                             row.put("resume", c.getInt(1)==1);
                         }
                         rows.put(row);
@@ -49,9 +60,21 @@ public class BackupJournal extends Plugin {
         } catch (Exception e) { call.reject("Falha na fila SQLite", e); }
     }
 
+    @PluginMethod public void saveTransfer(PluginCall call) {
+        try {
+            android.content.ContentValues values=new android.content.ContentValues();
+            if(call.getData().isNull("upload"))values.putNull("upload");
+            else values.put("upload",call.getString("upload"));
+            int count=helper.getWritableDatabase().update("jobs",values,"account=? AND signature=?",
+                    new String[]{call.getString("account"),call.getString("key")});
+            if(count!=1)throw new IllegalStateException();
+            call.resolve();
+        }catch(Exception e){call.reject("Erro ao salvar o progresso do envio.",e);}
+    }
+
     @PluginMethod public void finish(PluginCall call) {
         try {
-            helper.getWritableDatabase().execSQL("UPDATE jobs SET receipt=?,pending=0 WHERE account=? AND signature=?",
+            helper.getWritableDatabase().execSQL("UPDATE jobs SET receipt=?,upload=NULL,pending=0 WHERE account=? AND signature=?",
                 new Object[]{call.getString("receipt"),call.getString("account"),call.getString("key")});
             call.resolve();
         } catch (Exception e) { call.reject("Falha ao confirmar o item no SQLite", e); }

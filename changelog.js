@@ -1,8 +1,13 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.24';
-export const APP_BUILD = 28;
+export const APP_VERSION = '0.4.25';
+export const APP_BUILD = 29;
 
 export const CHANGELOG = [
+  {version:'0.4.25',build:29,date:'2026-12-31',changes:[
+    'Backup manual em segundo plano independente da agenda automática, para todas as pastas ativas ou uma pasta selecionada.',
+    'Retomada por intervalo confirmado pelo OneDrive. Reutilização do vídeo comprimido quando disponível.',
+    'Pausa manual persistente e decisões de conflito acessíveis ao retornar ao aplicativo.'
+  ]},
   {version:'0.4.24',build:28,date:'2026-12-31',changes:[
     'Backup opcional em segundo plano com WorkManager, frequência, rede, carregamento, bateria mínima e janela de horário.',
     'Notificação de progresso do Android com pausa, retomada, cancelamento e aviso de conclusão configurável.',

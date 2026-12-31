@@ -94,6 +94,8 @@ final class BackupRuntime {
                 String method=request.getString("method");
                 JSObject args=new JSObject(request.optJSONObject("args").toString());
                 Call call=new Call(method,args,request.optInt("id"),reply);
+                if("job".equals(method)){call.resolve(policy);return;}
+                if("ask".equals(method)&&policy.optBoolean("manual")){run.ask(args,call);return;}
                 if("finish".equals(method)){worker.complete(args);return;}
                 if("status".equals(method)){
                     call.resolve(new JSObject().put("cancelled",run.cancelled).put("paused",run.paused).put("eligible",BackupControl.eligible(context,policy)));return;
@@ -124,7 +126,7 @@ final class BackupRuntime {
     private void dispatch(String method,JSObject args,Call call){
         if(closed)return;
         try{
-            if(run.cancelled&&!"remove".equals(method)&&!"finishReadFile".equals(method)&&!"journalFinish".equals(method)){
+            if(run.cancelled&&!"remove".equals(method)&&!"finishReadFile".equals(method)&&!"journalFinish".equals(method)&&!"saveTransfer".equals(method)){
                 call.reject("Cancelado");return;
             }
             switch(method){
@@ -141,6 +143,7 @@ final class BackupRuntime {
                     if(run.paused||!BackupControl.eligible(context,policy))call.reject("Original mantido");
                     else files.deleteUri(call);
                     break;
+                case "saveTransfer":journal.saveTransfer(call);break;
                 case "stage":journal.stage(call);break;
                 case "journalFinish":journal.finish(call);break;
                 case "compress":video.compress(call);break;

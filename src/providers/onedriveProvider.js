@@ -4,7 +4,7 @@ import { CapacitorHttp } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 
 const AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0';
-const CHUNK = 320 * 1024 * 16; // múltiplo de 320 KiB, exigido pelo Graph
+import { sendParts } from './resume.js';
 // HTTP nativo: o login por código não aceita chamadas com CORS.
 async function post(path, data) {
   if (background) {
@@ -204,7 +204,7 @@ export const onedriveProvider = {
     blob,
     path,
     lastModified,
-    { signal, checkpoint, onChunk, onBytes, replace } = {},
+    { signal, checkpoint, digest, onBytes, replace, session, save, onResume } = {},
   ) {
     if (!blob.size) throw new Error('Arquivo vazio');
     const token = await access(account);
@@ -214,28 +214,23 @@ export const onedriveProvider = {
     const url = replace
       ? `${DRIVE}/items/${encodeURIComponent(replace.id)}/createUploadSession`
       : `${DRIVE}/root:/${encode(path)}:/createUploadSession`;
-    let start = await graph(token, url, { item }, replace?.eTag);
-    if (!replace && start.status === 404) {
-      await createFolders(token, path.split('/').filter(Boolean).slice(0, -1));
-      start = await graph(token, url, { item });
-    }
-    if (!start.ok) throw await failure('OneDrive recusou o envio', start);
-    const { uploadUrl } = await start.json();
-    for (let at = 0; at < blob.size; at += CHUNK) {
-      await checkpoint?.();
-      const end = Math.min(at + CHUNK, blob.size);
-      const body = await blob.slice(at, end);
-      await onChunk?.(body);
-      await checkpoint?.();
-      const res = await fetch(uploadUrl, {
-        signal,
-        method: 'PUT',
-        headers: { 'Content-Range': `bytes ${at}-${end - 1}/${blob.size}` },
-        body,
-      });
-      if (!res.ok) throw new Error(`Envio interrompido (${res.status})`);
-      onBytes?.(end);
-      if (end === blob.size) return res.json();
-    }
+    return sendParts(blob, {
+      signal,
+      checkpoint,
+      digest,
+      onBytes,
+      session,
+      save,
+      onResume,
+      open: async () => {
+        let start = await graph(token, url, { item }, replace?.eTag);
+        if (!replace && start.status === 404) {
+          await createFolders(token, path.split('/').filter(Boolean).slice(0, -1));
+          start = await graph(token, url, { item });
+        }
+        if (!start.ok) throw await failure('OneDrive recusou o envio', start);
+        return start.json();
+      },
+    });
   },
 };

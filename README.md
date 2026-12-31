@@ -6,6 +6,20 @@ APK: workflow "APK de teste".
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
+## 0.4.25 (build 29)
+
+No Android, Fazer backup agora e a sincronização manual de uma pasta usam o WorkManager mesmo com o backup automático desligado. Conceda as permissões de mídia e notificações. O envio respeita a rede escolhida e independe do horário e das condições de carregamento do automático. Acompanhe o progresso na notificação. Se um conflito exigir uma decisão, abra o aplicativo. A pausa manual permanece salva até você continuar ou cancelar.
+
+O app grava a sessão no banco privado e consulta o OneDrive antes de retomar. Ele confere o conteúdo local e reutiliza o vídeo comprimido enquanto a cópia estiver disponível no cache. Uma sessão expirada exige reiniciar o envio daquele arquivo. Alterações no arquivo, na qualidade ou no destino podem invalidar a retomada. Se o Android limpar o cache, o vídeo pode precisar de nova compressão. A atualização do banco mantém os registros anteriores.
+
+### Teste no aparelho
+
+1. Desative o automático e inicie um backup manual com um vídeo grande no perfil Original.
+2. Volte à tela inicial e acompanhe a notificação. Depois do primeiro bloco de 5 MiB, interrompa e restabeleça a rede permitida.
+3. Confira a retomada e o arquivo no OneDrive. Se as tentativas acabarem, toque em Fazer backup agora. Verifique também Pausar e Continuar ao reabrir o aplicativo.
+
+O Android controla quando executar a tarefa. Forçar parada nas configurações pode exigir abrir o app novamente.
+
 ## 0.4.24 (build 28)
 
 Em Menu → Sincronização e conflitos, habilite Backup automático e Executar em segundo plano. A opção em segundo plano começa desligada, inclusive em instalações atualizadas. Conceda as permissões de mídia, localização das mídias e notificações. Com o canal de progresso bloqueado, as execuções em segundo plano ficam suspensas. O modo manual continua disponível.

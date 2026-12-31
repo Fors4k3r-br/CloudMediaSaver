@@ -1,3 +1,4 @@
+import { sameTarget } from './providers/resume.js';
 import { background, rpc, workerSaf, workerPlugin } from './workerBridge.js';
 import { scheduleDefaults, policy, insideWindow, enabledPairs } from './schedule.js';
 import { formatSize, savedQuality, lookupDetails, checkedCopy } from './mediaDetails.js';
@@ -26,7 +27,7 @@ const scheduler = background
     ? registerPlugin('BackupScheduler')
     : null;
 const journal = background
-  ? { ...workerPlugin(['stage']), finish: (args) => rpc('journalFinish', args) }
+  ? { ...workerPlugin(['stage', 'saveTransfer']), finish: (args) => rpc('journalFinish', args) }
   : Capacitor.isNativePlatform()
     ? registerPlugin('BackupJournal')
     : null;
@@ -166,7 +167,9 @@ function draw() {
   $('p-time').textContent = duration(elapsed);
   $('p-eta').textContent = done ? duration((elapsed * (count - done)) / done) : 'Calculando…';
   $('p-speed').textContent =
-    started && !paused && bytes ? mb(bytes / Math.max(0.1, elapsed - started)) + '/s' : '—';
+    started && !paused && bytes
+      ? mb(Math.max(0, bytes - (progress.base || 0)) / Math.max(0.1, elapsed - started)) + '/s'
+      : '—';
   $('p-stage').textContent = stage;
   $('p-file').textContent = name;
   if (
@@ -221,11 +224,15 @@ async function checkpoint() {
   if (cancelled) throw new Error('Backup cancelado');
 }
 $('pause').onclick = () => {
-  if (scheduler) scheduler.command({ action: paused ? 'resume' : 'pause' }).catch(() => {});
+  if (scheduler)
+    scheduler
+      .command({ action: paused ? 'resume' : 'pause' })
+      .then(monitor)
+      .catch(failed);
   if (!current?.mirror) pause(!paused);
 };
 $('cancel').onclick = () => {
-  if (!background && scheduler) scheduler.command({ action: 'cancel' }).catch(() => {});
+  if (!background && scheduler) scheduler.command({ action: 'cancel' }).then(monitor).catch(failed);
   if (current?.mirror) return;
   cancelled = true;
   pause(false);
@@ -1069,7 +1076,7 @@ function renderFolders() {
       configure.disabled = !!current;
       cardAction(configure, 'settings', toggle.checked ? qualityLabel(quality(pair)) : 'Backup desativado');
       const now = button('Sincronizar', () => run([pair]));
-      now.disabled = !!current;
+      now.disabled = !!current || !toggle.checked;
       now.prepend(icon('sync'));
       const thumb = button('', () => edit(pair));
       thumb.className = 'thumb';
@@ -1336,6 +1343,13 @@ function login() {
 }
 $('login').onclick = login;
 video.addListener('progress', (e) => step({ stage: `Comprimindo vídeo: ${e.percent}%` })).catch(() => {});
+function identicalPayloadProof(item, session) {
+  // The final response is recorded before the receipt. Never delete local files on this recovery path.
+  const hashes = item.file?.hashes;
+  if (hashes?.sha256Hash) return hashes.sha256Hash.toLowerCase() === session.fingerprint;
+  if (hashes?.sha1Hash) return hashes.sha1Hash.toLowerCase() === session.sha1;
+  return !!session.fingerprint;
+}
 async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   const profile = quality(pair);
   await checkpoint();
@@ -1343,6 +1357,18 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   const cacheable = info.size > 0 && info.lastModified > 0;
   if (cacheable && index.matches(signature, rule)) return total.skipped++;
   const isVideo = info.mimeType.startsWith('video/');
+  let transfer = cacheable ? job.upload : null;
+  let retainTemp = !!transfer?.temp;
+  const persistTransfer = async (value) => {
+    if (!journal || !cacheable) return;
+    await journal.saveTransfer({
+      account: pair.accountId,
+      key: signature,
+      upload: value ? JSON.stringify(value) : null,
+    });
+    transfer = value;
+    retainTemp = !!value?.temp;
+  };
   let path = `${pair.remote}/${info.relativePath}`,
     small = null,
     blob,
@@ -1388,6 +1414,10 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
         key: signature,
         receipt: JSON.stringify(details),
       });
+    retainTemp = false;
+    if (transfer?.temp?.uri && transfer.temp.uri !== small?.uri)
+      await video.remove({ uri: transfer.temp.uri }).catch(() => {});
+    transfer = null;
   }
   const sentId = dedup.remoteId(key);
   const saved = cacheable ? job.record : null;
@@ -1408,11 +1438,26 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       return total.skipped++;
     }
   }
+  if (transfer?.session?.completed) {
+    const previous = transfer.session.completed;
+    const item = await drive.itemById(pair.accountId, previous.id);
+    if (
+      item &&
+      item.size === previous.size &&
+      previous.eTag &&
+      item.eTag === previous.eTag &&
+      identicalPayloadProof(item, transfer.session)
+    ) {
+      await confirmItem(item, undefined, transfer.details);
+      return total.skipped++;
+    }
+  }
   // A legacy or untracked collision in automatic mode should not start the encoder.
   let preflight, earlyAction;
   if (
     isVideo &&
     current.mode === 'automatic' &&
+    !transfer?.session &&
     ['ask', 'keep'].includes(rule) &&
     (path === mp4 || !videoLimits(profile))
   ) {
@@ -1450,9 +1495,9 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       const original = source(info.uri, info.size);
       blob = original;
       if (target) {
-        step({ stage: 'Comprimindo vídeo' });
+        step({ stage: transfer?.temp ? 'Reutilizando vídeo comprimido' : 'Comprimindo vídeo' });
         try {
-          small = await video.compress({ uri: info.uri, ...target });
+          small = transfer?.temp || (await video.compress({ uri: info.uri, ...target }));
           await checkpoint();
           reason = small.skipped
             ? 'Original mantido • dentro dos limites do perfil'
@@ -1476,6 +1521,10 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
           }
         } catch (error) {
           if (cancelled) return;
+          if (transfer?.temp) {
+            await persistTransfer(null);
+            throw new Error('Cópia temporária inválida. Nova conversão necessária.');
+          }
           reason = 'Original mantido por falha na conversão';
           log(info.relativePath + ' • Enviando original. ' + error.message);
         }
@@ -1499,7 +1548,14 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       : blob === file;
     const remote = await drive.findUploaded(pair.accountId, path);
     await checkpoint();
-    if (remote) {
+    const continuing =
+      transfer?.session?.uploadUrl &&
+      transfer.path === path &&
+      transfer.session.size === blob.size &&
+      sameTarget(transfer.target, remote) &&
+      (!remote || (transfer.rule === rule && transfer.mode === current.mode));
+    if (continuing && transfer.replace) replace = remote;
+    if (remote && !continuing) {
       if (await identical(blob, remote, checkpoint)) {
         current.matched++;
         await confirmItem(remote);
@@ -1531,10 +1587,27 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     await checkpoint();
     step({
       expected: blob.size,
+      base: 0,
       stage: isVideo ? 'Enviando vídeo' : 'Enviando foto',
       started: Math.max(0.001, (Date.now() - current.start - pausedMs) / 1000),
     });
     const digest = uploadDigest();
+    const details = {
+      profile,
+      mime: info.mimeType,
+      original: local.original,
+      method: pair.method || 'upload',
+      mode: current.mode,
+    };
+    const context = {
+      details,
+      rule,
+      mode: current.mode,
+      path,
+      target: remote ? { id: remote.id, eTag: remote.eTag } : null,
+      replace: !!replace,
+      temp: !local.original && small?.uri ? { uri: small.uri, size: small.size } : null,
+    };
     const item = await drive.uploadFile(pair.accountId, blob, path, info.lastModified, {
       signal: controller.signal,
       replace,
@@ -1542,7 +1615,17 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
         await watchNetwork(controller);
         await checkpoint();
       },
-      onChunk: digest.add,
+      digest,
+      session: continuing ? transfer.session : undefined,
+      save: (session) => persistTransfer(session ? { ...context, session } : null),
+      onResume: (offset) => {
+        const text = offset ? 'Retomando envio em ' + mb(offset) : 'Enviando desde o início';
+        step({ bytes: offset, base: offset, stage: text });
+        if (offset) {
+          current.restoredBytes = (current.restoredBytes || 0) + offset;
+          log(info.relativePath + ' • ' + text);
+        }
+      },
       onBytes: (bytes) => step({ bytes }),
     });
     if (!item.id || item.size !== blob.size) throw new Error('Envio não confirmado pelo OneDrive');
@@ -1558,13 +1641,6 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     }
     if (verify) current.checked++;
     else current.sizeOnly++;
-    const details = {
-      profile,
-      mime: info.mimeType,
-      original: local.original,
-      method: pair.method || 'upload',
-      mode: current.mode,
-    };
     await confirmItem(confirmed, undefined, details);
     total.sent++;
     current.files.push({
@@ -1600,7 +1676,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       else log(`${info.relativePath}: mantido no celular (envio não conferido)`);
     }
   } finally {
-    if (small?.uri) await video.remove({ uri: small.uri });
+    if (small?.uri && !retainTemp) await video.remove({ uri: small.uri });
   }
 }
 
@@ -1611,18 +1687,57 @@ $('sync').onclick = () =>
       ? show('folders')
       : run(folders.folders.filter((f) => f.enabled !== false));
 
+let launching = false;
+async function launchManual(pairs) {
+  if (launching || current) return;
+  launching = true;
+  $('sync').disabled = true;
+  try {
+    if (!(await scheduler.alerts()).ok)
+      throw new Error('Ative as notificações para acompanhar o backup manual em segundo plano.');
+    const media = await saf.requestMediaReadPermissions();
+    const location = await saf.requestMediaLocationPermission();
+    if (!media.granted || (media.selectedAccess && !media.fullAccess) || !location.granted)
+      throw new Error('Permita acesso às mídias e à localização das mídias.');
+    const ids = pairs.map((p) => p.id);
+    const result = await scheduler.manual({
+      network: prefs.network,
+      notifyEnd: prefs.notifyEnd,
+      pairIds: ids,
+    });
+    if (!result.ok) throw new Error('Já existe um backup. Aguarde ou retome a execução pendente.');
+    show('home');
+    await monitor();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    launching = false;
+    $('sync').disabled = false;
+  }
+}
 async function run(pairs, mode = 'manual') {
   if (current) return;
   if (!pairs.length) return log('Adicione ou ative um par de pastas.');
+  if (mode === 'manual' && scheduler && !background) return launchManual(pairs);
   const rule = prefs[mode],
     fast = prefs.fast;
   const indexes = new Map();
-  const resolveConflict = background
-    ? async () => {
-        current.conflicts++;
-        return 'defer';
-      }
-    : createConflictPolicy(askConflict);
+  const resolveConflict =
+    background && mode === 'automatic'
+      ? async () => {
+          current.conflicts++;
+          return 'defer';
+        }
+      : createConflictPolicy(
+          background
+            ? async (path, remote) => {
+                step({ stage: 'Toque na notificação para decidir sobre o arquivo' });
+                const answer = await rpc('ask', { path, eTag: remote.eTag || '' });
+                await checkpoint();
+                return answer;
+              }
+            : askConflict,
+        );
   current = {
     mode,
     conflicts: 0,
@@ -1639,12 +1754,6 @@ async function run(pairs, mode = 'manual') {
   };
   if (scheduler && !background) {
     try {
-      if (mode === 'manual' && !localStorage.cmsAlertsAsked) {
-        await scheduler.alerts();
-        try {
-          localStorage.cmsAlertsAsked = 'yes';
-        } catch {}
-      }
       if (!(await scheduler.start()).ok) {
         current = null;
         alert('Já há um backup em andamento.');
@@ -1760,6 +1869,8 @@ async function run(pairs, mode = 'manual') {
       for (const pair of read)
         updateAccount(pair.accountId, { lastSync: new Date().toLocaleString('pt-BR') });
     current.summary = `${cancelled ? 'Cancelado' : 'Concluído'}: ${total.sent} enviados, ${total.skipped} já no OneDrive, ${total.deleted} apagados do celular, ${total.errors} erros.`;
+    if (current.restoredBytes)
+      current.summary += ' ' + mb(current.restoredBytes) + ' reaproveitados do envio anterior.';
     if (current.conflicts) {
       current.summary +=
         ' ' +
@@ -1801,12 +1912,16 @@ async function run(pairs, mode = 'manual') {
     if (background) rpc('finish', result);
   }
 }
+let questionKey = null;
 async function monitor() {
   if (document.hidden || (current && !current.mirror)) return;
   const state = await scheduler.status(policy(prefs)).catch(() => null);
   if (!state || (current && !current.mirror)) return;
+  if (!state.question && questionKey && $('collision').open) $('collision').close('cancel');
   if (!state.active) {
     if (current?.mirror) {
+      const last = history()[0];
+      if (last?.summary) $('log').replaceChildren(el('li', { textContent: last.summary }));
       $('pause').disabled = false;
       current = null;
       progress = null;
@@ -1819,9 +1934,19 @@ async function monitor() {
     }
     return;
   }
+  if (state.question && state.question.key !== questionKey && !$('collision').open) {
+    const question = state.question;
+    questionKey = question.key;
+    askConflict(question.path, question)
+      .then((choice) => scheduler.answer({ ...choice, key: question.key }))
+      .catch(() => {
+        questionKey = null;
+      });
+  }
   const p = state.progress || {};
   if (!current) {
     current = { mirror: true, files: [], notes: [], start: Date.now() };
+    $('log').replaceChildren();
     $('preview').replaceChildren();
     $('pause').disabled = false;
     show(active);
@@ -1834,15 +1959,20 @@ async function monitor() {
   progress = { count: 0, done: 0, stage: 'Preparando…', name: '', ...p };
   draw();
   $('p-speed').textContent = p.speed || '—';
+  $('pause').disabled = !!state.waiting && !paused;
   $('pause').replaceChildren(icon(paused ? 'play' : 'pause'), paused ? 'Continuar' : 'Pausar');
 }
 async function runWorker() {
-  const pairs = enabledPairs(folders.folders, listAccounts());
-  if (!prefs.auto || !prefs.background || !pairs.length) {
-    rpc('finish', {});
+  const job = await rpc('job');
+  const manual = job.manual === true;
+  const pairs = enabledPairs(folders.folders, listAccounts()).filter(
+    (pair) => !manual || job.pairIds.includes(pair.id),
+  );
+  if ((!manual && (!prefs.auto || !prefs.background)) || !pairs.length) {
+    rpc('finish', manual ? { attention: true, summary: 'Nenhuma pasta selecionada está ativa.' } : {});
     return;
   }
-  await run(pairs, 'automatic');
+  await run(pairs, manual ? 'manual' : 'automatic');
 }
 if (background)
   runWorker().catch(() =>

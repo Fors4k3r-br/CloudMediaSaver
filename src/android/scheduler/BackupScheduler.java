@@ -43,10 +43,52 @@ public class BackupScheduler extends Plugin {
             call.resolve();
         }catch(Exception e){call.reject("Não foi possível agendar o backup.",e);}
     }
+    static final String MANUAL="cms_manual_backup";
+    private boolean pending() throws Exception{
+        for(WorkInfo info:WorkManager.getInstance(getContext()).getWorkInfosForUniqueWork(MANUAL).get(5,TimeUnit.SECONDS))
+            if(!info.getState().isFinished())return true;
+        return false;
+    }
+    private void queueManual(JSObject settings,boolean replacing)throws Exception{
+        if(!BackupControl.visible(getContext()))throw new IllegalStateException("Ative as notificações do CloudMediaSaver.");
+        settings.put("manual",true).put("startMin",0).put("endMin",0).put("charging",false).put("battery",0);
+        OneTimeWorkRequest.Builder builder=new OneTimeWorkRequest.Builder(BackupWorker.class)
+            .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(new Data.Builder().putString("policy",settings.toString()).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS);
+        if(Build.VERSION.SDK_INT>=31)builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST);
+        WorkManager.getInstance(getContext()).enqueueUniqueWork(MANUAL,
+            replacing?ExistingWorkPolicy.REPLACE:ExistingWorkPolicy.KEEP,builder.build()).getResult().get(10,TimeUnit.SECONDS);
+    }
+    @PluginMethod public void manual(PluginCall call){
+        try{
+            if(BackupControl.active!=null||BackupControl.held(getContext())!=null||pending()){
+                call.resolve(new JSObject().put("ok",false));return;
+            }
+            queueManual(call.getData(),false);
+            call.resolve(new JSObject().put("ok",true));
+        }catch(Exception e){call.reject("Não foi possível agendar o backup manual.",e);}
+    }
+    @PluginMethod public void answer(PluginCall call){
+        BackupControl r=BackupControl.active;
+        if(r!=null)r.answer(call.getData());
+        call.resolve();
+    }
     @PluginMethod public void status(PluginCall call){
         BackupControl r=BackupControl.active;
         JSObject data=new JSObject().put("active",r!=null).put("eligible",BackupControl.eligible(getContext(),call.getData()));
-        if(r!=null)data.put("paused",r.paused).put("cancelled",r.cancelled).put("progress",r.progress);
+        if(r!=null){
+            data.put("paused",r.paused).put("cancelled",r.cancelled).put("progress",r.progress);
+            if(r.question!=null)data.put("question",r.question);
+        }else{
+            boolean held=BackupControl.held(getContext())!=null;
+            try{
+                if(held||pending()){
+                    data.put("active",true).put("paused",held).put("waiting",true)
+                     .put("progress",new JSObject().put("stage",held?"Toque em Continuar para retomar":"Aguardando execução pelo Android ou rede disponível"));
+                }
+            }catch(Exception ignored){}
+        }
         call.resolve(data);
     }
     @PluginMethod public void start(PluginCall call){
@@ -60,8 +102,22 @@ public class BackupScheduler extends Plugin {
     }
     @PluginMethod public void command(PluginCall call){
         BackupControl r=BackupControl.active;
-        if(r!=null)r.command(call.getString("action"));
-        call.resolve();
+        String action=call.getString("action");
+        try{
+            if(r!=null)r.command(action);
+            else{
+                String held=BackupControl.held(getContext());
+                if("resume".equals(action)&&held!=null){
+                    BackupControl.hold(getContext(),null);
+                    try{queueManual(new JSObject(held),true);}
+                    catch(Exception e){BackupControl.hold(getContext(),held);throw e;}
+                }else if("cancel".equals(action)){
+                    BackupControl.hold(getContext(),null);
+                    WorkManager.getInstance(getContext()).cancelUniqueWork(MANUAL);
+                }
+            }
+            call.resolve();
+        }catch(Exception e){call.reject("Não foi possível alterar a execução.",e);}
     }
     @PluginMethod public void finish(PluginCall call){
         if(own!=null)own.finish(call.getString("summary",""),call.getBoolean("notify",false));
