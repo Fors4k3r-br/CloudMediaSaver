@@ -408,6 +408,33 @@ public class CloudMediaSaverSAFPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void preview(PluginCall call) {
+        try {
+            Uri uri = Uri.parse(call.getString("uri"));
+            if (!"content".equals(uri.getScheme())) throw new IllegalArgumentException();
+            int size = Math.min(960, Math.max(64, call.getInt("size", 280)));
+            ContentResolver cr = getContext().getContentResolver();
+            android.graphics.Bitmap bitmap = null;
+            if (Build.VERSION.SDK_INT >= 29) {
+                try { bitmap = cr.loadThumbnail(uri, new android.util.Size(size, size), null); }
+                catch (Exception ignored) { }
+            }
+            if (bitmap == null && Build.VERSION.SDK_INT >= 29) {
+                Uri media = MediaStore.getMediaUri(getContext(), uri);
+                if (media != null) bitmap = cr.loadThumbnail(media, new android.util.Size(size, size), null);
+            }
+            if (bitmap == null) bitmap = DocumentsContract.getDocumentThumbnail(cr, uri, new android.graphics.Point(size, size), null);
+            if (bitmap == null) throw new IllegalStateException();
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, bytes);
+            bitmap.recycle();
+            JSObject result = new JSObject();
+            result.put("base64", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+            call.resolve(result);
+        } catch (Exception e) { call.reject("Miniatura indisponível"); }
+    }
+
+    @PluginMethod
     public void listFiles(PluginCall call) {
         String treeUriStr = call.getString("treeUri");
         boolean recursive = call.getBoolean("recursive", false);

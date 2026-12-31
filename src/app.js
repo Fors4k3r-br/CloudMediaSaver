@@ -6,167 +6,830 @@ import { video, source } from './video.js';
 import { DedupStore } from './dedupStore.js';
 import { FolderManager } from './folderManager.js';
 import { readSafFile, setKeepScreenOn } from './platform/fileAccess.js';
-import { onedriveProvider as drive, listAccounts, updateAccount, removeAccount } from './providers/onedriveProvider.js';
+import {
+  onedriveProvider as drive,
+  listAccounts,
+  updateAccount,
+  removeAccount,
+} from './providers/onedriveProvider.js';
 
 const saf = registerPlugin('CloudMediaSaverSAF');
-const $ = id => document.getElementById(id);
-const el = (tag, props, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
+const $ = (id) => document.getElementById(id);
+const el = (tag, props, ...children) => {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...children);
+  return n;
+};
 const button = (text, onclick) => el('button', { type: 'button', textContent: text, onclick });
 const card = (...children) => el('div', { className: 'card' }, ...children);
 const folders = new FolderManager();
 const CLIENT_ID = import.meta.env.VITE_ID_DO_APLICATIVO_MICROSOFT || '';
 let current = null; // execução em andamento
-const log = text => { $('log').prepend(el('li', { textContent: text })); current?.notes.push(text); };
-const mb = n => `${(n / 1e6).toFixed(1)} MB`;
-const gb = n => `${(n / 1e9).toFixed(1)} GB`;
-const PATHS = {
-  cloud: 'M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 19.5 10 4 4 0 0 1 18 18Z', phone: 'M7 3h10v18H7ZM11 18h2',
-  sync: 'M5 10a7 7 0 0 1 12-4l2 2V3M19 14a7 7 0 0 1-12 4l-2-2v5', folder: 'M3 6h6l2 2h10v11H3Z',
-  image: 'M4 5h16v14H4Zm0 11 5-5 4 4 3-3 4 4', video: 'M3 6h12v12H3Zm12 4 6-3v10l-6-3' };
-const icon = name => { const s = el('span', { className: 'icon' });
-  s.innerHTML = `<svg viewBox="0 0 24 24"><path d="${PATHS[name]}"/></svg>`; return s; };
+const log = (text) => {
+  $('log').prepend(el('li', { textContent: text }));
+  current?.notes.push(text);
+};
+const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
+const gb = (n) => (n / 1e9).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' GB';
+import {
+  createElement,
+  Cloud,
+  Smartphone,
+  RefreshCw,
+  Folder,
+  Image as Photo,
+  Video,
+  House,
+  Menu,
+  CloudUpload,
+  Settings,
+  History,
+  Brush,
+  Palette,
+  Activity,
+  Info,
+  Search,
+  CircleCheck,
+  ArrowLeft,
+  ChevronRight,
+  Pause,
+  Play,
+  SlidersHorizontal,
+} from 'lucide';
+import { quality, profiles, limits, qualityLabel, videoOptions } from './quality.js';
+const icons = {
+  cloud: Cloud,
+  phone: Smartphone,
+  sync: RefreshCw,
+  folder: Folder,
+  image: Photo,
+  video: Video,
+  home: House,
+  menu: Menu,
+  upload: CloudUpload,
+  gear: Settings,
+  clock: History,
+  clean: Brush,
+  theme: Palette,
+  pulse: Activity,
+  info: Info,
+  search: Search,
+  check: CircleCheck,
+  back: ArrowLeft,
+  next: ChevronRight,
+  pause: Pause,
+  play: Play,
+  settings: SlidersHorizontal,
+};
+const icon = (name) => createElement(icons[name]);
+const cloud = () => el('span', { className: 'drive' });
+const row = (...kids) => el('div', { className: 'row' }, ...kids);
+const stack = (title, sub) =>
+  el('div', { className: 'grow' }, el('b', { textContent: title }), el('small', { textContent: sub }));
+const panel = (title, ...kids) => {
+  $('caption').textContent = title;
+  $('body').replaceChildren(...kids);
+  if (!$('info').open) $('info').showModal();
+};
+for (const n of document.querySelectorAll('[data-icon]')) {
+  n.prepend(icon(n.dataset.icon));
+  if (n.matches('.list button,button.item')) n.append(icon('next'));
+}
+for (const n of document.querySelectorAll('[data-close]')) n.onclick = () => n.closest('dialog').close();
+$('target').prepend(cloud());
 const line = (name, text) => el('p', { className: 'line' }, icon(name), el('span', { textContent: text }));
-const empty = (name, title, hint) => el('div', { className: 'empty' }, icon(name), el('strong', { textContent: title }), el('p', { textContent: hint }));
+const empty = (name, title, hint) =>
+  el(
+    'div',
+    { className: 'empty' },
+    icon(name),
+    el('strong', { textContent: title }),
+    el('p', { textContent: hint }),
+  );
 const SAVED = 'cloudMediaSaver_saved_v1';
-const duration = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+const duration = (s) => (s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`);
 let progress = null;
 
-async function thumbnail(file) {
-  try {
-    const image = await createImageBitmap(file, { resizeWidth: 96, imageOrientation: 'from-image' });
-    const canvas = el('canvas', { width: image.width, height: image.height });
-    canvas.getContext('2d').drawImage(image, 0, 0);
-    image.close();
-    return canvas.toDataURL('image/jpeg', 0.6);
-  } catch { return ''; }
-}
-
+let paused = false,
+  releasePause,
+  pausedAt,
+  pausedMs = 0,
+  controller;
 function draw() {
   if (!progress) return;
-  const { done, count, start, name, stage } = progress;
-  const elapsed = (Date.now() - start) / 1000, rate = done / elapsed;
-  const percent = count ? Math.round(done / count * 100) : 0;
-  $('p-title').textContent = count ? `Arquivo ${Math.min(done + 1, count)} de ${count} · ${percent}%` : 'Preparando…';
-  $('p-bar').value = percent;
-  $('p-eta').textContent = done ? `Cerca de ${duration((count - done) / rate)}` : 'calculando…';
+  const { count, done, name, stage, bytes = 0, started, expected = 0 } = progress;
+  const elapsed = Math.max(0, ((paused ? pausedAt : Date.now()) - current.start - pausedMs) / 1000);
+  const pct = count
+    ? Math.floor((100 * (done + (expected ? Math.min(0.99, bytes / expected) : 0))) / count)
+    : 0;
+  const title = cancelled ? 'Cancelando…' : paused ? 'Backup pausado' : 'Backup em andamento';
+  $('status').textContent = title;
+  $('p-title').textContent = count ? done + ' de ' + count + ' arquivos' : 'Preparando…';
+  $('mini-title').textContent = title;
+  $('percent').textContent = $('mini-val').textContent = count ? pct + '%' : '…';
+  for (const bar of [$('p-bar'), $('mini-bar')])
+    if (count) bar.value = pct;
+    else bar.removeAttribute('value');
   $('p-time').textContent = duration(elapsed);
-  $('p-speed').textContent = !done ? '—' : rate >= 1 ? `${rate.toFixed(1).replace('.', ',')} arquivos/s` : `${duration(1 / rate)} por arquivo`;
+  $('p-eta').textContent = done ? duration((elapsed * (count - done)) / done) : 'Calculando…';
+  $('p-speed').textContent =
+    started && !paused && bytes ? mb(bytes / Math.max(0.1, elapsed - started)) + '/s' : '—';
   $('p-stage').textContent = stage;
   $('p-file').textContent = name;
 }
-const step = changes => { if (progress) { Object.assign(progress, changes); draw(); } };
-
+const step = (changes) => {
+  if (progress) {
+    Object.assign(progress, changes);
+    draw();
+  }
+};
+function pause(value) {
+  if (paused === value) return;
+  paused = value;
+  if (value) pausedAt = Date.now();
+  else {
+    pausedMs += Date.now() - pausedAt;
+    releasePause?.();
+    releasePause = null;
+  }
+  $('pause').replaceChildren(icon(value ? 'play' : 'pause'), value ? 'Continuar' : 'Pausar');
+  draw();
+}
+async function checkpoint() {
+  while (paused && !cancelled)
+    await new Promise((resolve) => {
+      releasePause = resolve;
+    });
+  if (cancelled) throw new Error('Backup cancelado');
+}
+$('pause').onclick = () => pause(!paused);
+$('cancel').onclick = () => {
+  cancelled = true;
+  pause(false);
+  controller?.abort();
+  video.cancel().catch(() => {});
+  draw();
+  $('pause').disabled = true;
+};
 const UPLOAD_DELETE = 'upload-delete';
-let cancelled = false, total;
+let cancelled = false,
+  total;
 
 const HISTORY = 'cloudMediaSaver_runs_v1';
 const history = () => JSON.parse(localStorage.getItem(HISTORY)) || [];
 function persist() {
   if (!current) return;
-  const runs = [current, ...history().filter(r => r.start !== current.start)].slice(0, 50);
-  try { localStorage.setItem(HISTORY, JSON.stringify(runs)); }
-  catch {
+  const runs = [current, ...history().filter((r) => r.start !== current.start)].slice(0, 50);
+  try {
+    localStorage.setItem(HISTORY, JSON.stringify(runs));
+  } catch {
     // Sem espaço: descarta miniaturas antigas antes de desistir.
-    try { localStorage.setItem(HISTORY, JSON.stringify(runs, (k, v) => k === 'thumb' ? undefined : v)); }
-    catch { /* o histórico não interrompe a sincronização */ }
+    try {
+      localStorage.setItem(
+        HISTORY,
+        JSON.stringify(runs, (k, v) => (k === 'thumb' ? undefined : v)),
+      );
+    } catch {
+      /* o histórico não interrompe a sincronização */
+    }
   }
 }
-const when = t => t ? new Date(t).toLocaleString('pt-BR') : '—';
+const when = (t) => (t ? new Date(t).toLocaleString('pt-BR') : '—');
 
 function renderHistory() {
-  const runs = history(), total = Number(localStorage.getItem(SAVED)) || 0;
-  $('history').replaceChildren(...(runs.length ? [
-    card(el('p', { textContent: 'Total economizado' }), el('p', { className: 'big', textContent: mb(total) })),
-    ...runs.map(r => card(
-      el('p', { textContent: `Início: ${when(r.start)}` }),
-      el('p', { textContent: `Fim: ${r.end ? when(r.end) : current?.start === r.start ? 'em andamento' : 'interrompida'}` }),
-      el('p', { className: 'big', textContent: `${mb(r.files.reduce((n, f) => n + f.before - f.after, 0))} economizados` }),
-      el('p', { textContent: r.summary || `${r.files.length} enviados` }),
-      button('Detalhes', () => details(r))))
-  ] : [empty('sync', 'Nenhuma sincronização ainda', 'Toque em sincronizar numa pasta para ver o histórico aqui.')]));
+  const runs = history(),
+    total = Number(localStorage.getItem(SAVED)) || 0;
+  $('history').replaceChildren(
+    ...(runs.length
+      ? [
+          card(
+            el('p', { textContent: 'Total economizado' }),
+            el('p', { className: 'big', textContent: mb(total) }),
+          ),
+          ...runs.map((r) =>
+            card(
+              el('p', { textContent: `Início: ${when(r.start)}` }),
+              el('p', {
+                textContent: `Fim: ${r.end ? when(r.end) : current?.start === r.start ? 'em andamento' : 'interrompida'}`,
+              }),
+              el('p', {
+                className: 'big',
+                textContent: `${mb(r.files.reduce((n, f) => n + f.before - f.after, 0))} economizados`,
+              }),
+              el('p', { textContent: r.summary || `${r.files.length} enviados` }),
+              button('Detalhes', () => details(r)),
+            ),
+          ),
+        ]
+      : [
+          empty(
+            'sync',
+            'Nenhuma sincronização ainda',
+            'Toque em sincronizar numa pasta para ver o histórico aqui.',
+          ),
+        ]),
+  );
 }
 
 function details(r) {
   $('files').replaceChildren(
-    ...r.files.map(f => el('li', { className: 'line' },
-      f.thumb ? el('img', { src: f.thumb, className: 'thumb', alt: '' }) : icon(/\.(mp4|mov|m4v|3gp|mkv|webm|avi)$/i.test(f.name) ? 'video' : 'image'),
-      el('div', {}, el('strong', { textContent: f.name }), el('p', { textContent: `Original ${mb(f.before)} · enviado ${mb(f.after)}` })))),
-    ...r.notes.map(n => el('li', { textContent: n })));
+    ...r.files.map((f) =>
+      el(
+        'li',
+        { className: 'line' },
+        f.thumb
+          ? el('img', { src: f.thumb, className: 'thumb', alt: '' })
+          : icon(/\.(mp4|mov|m4v|3gp|mkv|webm|avi)$/i.test(f.name) ? 'video' : 'image'),
+        el(
+          'div',
+          {},
+          el('strong', { textContent: f.name }),
+          el('p', { textContent: `Original ${mb(f.before)} · enviado ${mb(f.after)}` }),
+        ),
+      ),
+    ),
+    ...r.notes.map((n) => el('li', { textContent: n })),
+  );
   if (!$('files').children.length) $('files').append(el('li', { textContent: 'Nenhum arquivo enviado.' }));
   $('detail').showModal();
 }
 $('detail-close').onclick = () => $('detail').close();
 
-const TABS = ['accounts', 'folders', 'history'];
-let active = 'accounts';
+const TABS = ['home', 'photos', 'folders', 'accounts', 'menu'];
+let active = 'home',
+  previous = 'home';
+const defaults = () =>
+  JSON.parse(localStorage.cmsDefaults || 'null') || { photo: 'balanced', video: 'original' };
+const accounts = () =>
+  listAccounts().sort(
+    (a, b) => Number(b.id === localStorage.cmsPrimary) - Number(a.id === localStorage.cmsPrimary),
+  );
 function show(tab) {
+  if (tab !== active) {
+    observer.disconnect();
+    previous = active;
+    $('main').scrollTop = 0;
+  }
   active = tab;
-  for (const name of TABS) $(`tab-${name}`).hidden = name !== tab;
-  for (const b of document.querySelectorAll('nav button')) b.classList.toggle('on', b.dataset.tab === tab);
-  $('add').hidden = tab !== 'folders';
-  ({ history: renderHistory, folders: renderFolders, accounts: renderAccounts })[tab]();
+  for (const s of document.querySelectorAll('main>section')) s.hidden = s.id !== 'tab-' + tab;
+  for (const b of document.querySelectorAll('nav button')) {
+    const on = b.dataset.tab === (tab === 'history' ? 'menu' : tab);
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-current', on ? 'page' : 'false');
+  }
+  $('mini').hidden = !current || tab === 'home';
+  $('idle').hidden = Boolean(current);
+  $('progress-card').hidden = !current;
+  ({
+    home: home,
+    photos: gallery,
+    accounts: renderAccounts,
+    folders: renderFolders,
+    menu: menu,
+    history: renderHistory,
+  })[tab]();
 }
+$('mini').onclick = () => show('home');
+$('avatar').onclick = () => show('menu');
+$('all').onclick = $('runs').onclick = () => show('history');
+$('back').onclick = () => show(previous === 'home' ? 'home' : 'menu');
+$('theme').value = localStorage.cmsTheme || 'light dark';
+$('theme').onchange = () =>
+  (document.documentElement.style.colorScheme = localStorage.cmsTheme = $('theme').value);
+$('about').onclick = () =>
+  panel(
+    'CloudMediaSaver',
+    line('info', $('version').textContent),
+    line('cloud', 'Backup de fotos e vídeos no OneDrive'),
+  );
+$('diagnostics').onclick = () =>
+  panel(
+    'Diagnóstico',
+    line('info', $('version').textContent),
+    line('folder', folders.folders.length + ' pastas configuradas'),
+    line('cloud', accounts().length + ' contas'),
+    ...((current || history()[0])?.notes || ['Nenhuma ocorrência registrada.']).map((t) =>
+      el('p', { textContent: t }),
+    ),
+  );
+$('free').onclick = $('clean').onclick = () =>
+  panel(
+    'Liberar espaço',
+    el('p', { textContent: 'A limpeza manual ainda não está disponível. Nenhum arquivo foi apagado.' }),
+    line('cloud', 'Economia acumulada nos envios: ' + mb(Number(localStorage.getItem(SAVED)) || 0)),
+  );
+function menu() {
+  const a = accounts()[0];
+  $('profile').replaceChildren(
+    el('div', { className: 'avatar', textContent: (a?.name || 'C')[0] }),
+    stack(a?.name || 'CloudMediaSaver', a?.email || 'Conecte seu OneDrive'),
+  );
+}
+App.addListener('backButton', () => {
+  const modal = [...document.querySelectorAll('dialog[open]')].pop();
+  if (modal) modal.close();
+  else if (active === 'history') $('back').click();
+  else if (active !== 'home') show('home');
+  else App.minimizeApp();
+}).catch(() => {});
 for (const b of document.querySelectorAll('nav button')) b.onclick = () => show(b.dataset.tab);
 // Deslizar para os lados troca de aba.
 let touch;
-$('main').addEventListener('touchstart', e => { touch = e.touches[0]; }, { passive: true });
-$('main').addEventListener('touchend', e => {
-  const dx = e.changedTouches[0].clientX - touch.clientX, dy = e.changedTouches[0].clientY - touch.clientY;
-  const next = TABS[TABS.indexOf(active) + (dx < 0 ? 1 : -1)];
-  if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy) && next) show(next);
-}, { passive: true });
+$('main').addEventListener(
+  'touchstart',
+  (e) => {
+    touch = e.touches[0];
+  },
+  { passive: true },
+);
+$('main').addEventListener(
+  'touchend',
+  (e) => {
+    const dx = e.changedTouches[0].clientX - touch.clientX,
+      dy = e.changedTouches[0].clientY - touch.clientY;
+    if (active === 'history') return;
+    const next = TABS[TABS.indexOf(active) + (dx < 0 ? 1 : -1)];
+    if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy) && next) show(next);
+  },
+  { passive: true },
+);
 $('version').textContent = `v${APP_VERSION} (build ${APP_BUILD})`;
 
+const quotaCache = new Map();
+function spaceCard(a, compact) {
+  const bar = el('progress', { max: 1 }),
+    text = el('small', { textContent: 'Consultando espaço…' });
+  let cached = quotaCache.get(a.id);
+  if (!cached || Date.now() - cached.time > 60000) {
+    cached = { time: Date.now(), request: drive.quota(a.id) };
+    quotaCache.set(a.id, cached);
+  }
+  cached.request.then(
+    (q) => {
+      bar.max = q.total || 1;
+      bar.value = q.used || 0;
+      text.textContent = gb(q.used) + ' de ' + gb(q.total) + ' usados';
+    },
+    (e) => {
+      text.textContent = e.message;
+      quotaCache.delete(a.id);
+    },
+  );
+  const title = button('', () => (compact ? show('accounts') : accountOptions(a)));
+  title.className = 'item';
+  title.style.padding = '0';
+  title.style.minHeight = '32px';
+  title.append(
+    cloud(),
+    compact ? el('b', { textContent: 'OneDrive' }) : stack('OneDrive', a.email),
+    !compact && a.id === accounts()[0]?.id
+      ? el('span', { className: 'badge', textContent: 'Principal' })
+      : icon('next'),
+  );
+  const box = card(title, bar, text);
+  if (!compact) {
+    const n = folders.folders.filter((f) => f.accountId === a.id && f.enabled !== false).length;
+    const link = button('', () => accountOptions(a));
+    link.className = 'item divider';
+    link.append(
+      icon('folder'),
+      n === 1 ? '1 pasta ativa' : n ? n + ' pastas ativas' : 'Nenhuma pasta ativa',
+      icon('next'),
+    );
+    box.append(link);
+  }
+  return box;
+}
+function accountOptions(a) {
+  const close = (fn) => () => {
+    $('info').close();
+    fn();
+  };
+  const remove = button(
+    'Remover conta',
+    close(() => {
+      if (confirm('Remover esta conta do app?')) {
+        removeAccount(a.id);
+        renderAccounts();
+      }
+    }),
+  );
+  remove.disabled = !!current;
+  panel(
+    a.name || 'OneDrive',
+    line('cloud', a.email),
+    line('sync', 'Última sincronização: ' + (a.lastSync || 'nunca')),
+    line(
+      'folder',
+      folders.folders
+        .filter((f) => f.accountId === a.id)
+        .map((f) => f.name)
+        .join(', ') || 'Nenhuma pasta',
+    ),
+    button(
+      'Definir como principal',
+      close(() => {
+        localStorage.cmsPrimary = a.id;
+        renderAccounts();
+      }),
+    ),
+    button('Reconectar', close(login)),
+    remove,
+  );
+}
 function renderAccounts() {
-  const accounts = listAccounts();
-  $('accounts').replaceChildren(...(accounts.length ? accounts.map(account => {
-    const space = el('p', { textContent: 'Consultando espaço…' });
-    const bar = el('progress', { max: 1, value: 0 });
-    drive.quota(account.id).then(
-      q => { bar.max = q.total || 1; bar.value = q.used; space.textContent = `Usado ${gb(q.used)} de ${gb(q.total)} · livre ${gb(q.remaining)}`; },
-      error => { space.textContent = error.message; });
-    const linked = folders.folders.filter(f => f.accountId === account.id).map(f => f.name).join(', ');
-    return card(el('h3', { textContent: account.name }), line('cloud', account.email), bar, space,
-      line('folder', linked || 'Nenhuma pasta'), line('sync', `Última sincronização: ${account.lastSync || 'nunca'}`),
-      button('Reconectar', login), button('Remover', () => { if (confirm('Remover esta conta do app?')) { removeAccount(account.id); renderAccounts(); } }));
-  }) : [empty('cloud', 'Conecte seu OneDrive', 'Toque em “Adicionar conta OneDrive” para começar.')]));
+  const all = accounts();
+  $('accounts').replaceChildren(
+    ...(all.length
+      ? all.map((a) => spaceCard(a, false))
+      : [empty('cloud', 'Conecte seu OneDrive', 'Adicione uma conta para começar.')]),
+  );
 }
-
-function localPath(pair) {
-  const [volume, path] = decodeURIComponent(pair.uri.split('/tree/')[1] || '').split(':');
-  if (path === undefined) return pair.localName;
-  return `${volume === 'primary' ? '[Armazenamento interno]' : '[Cartão SD]'}/${path}`;
+function recent() {
+  const files = [];
+  for (const r of history()) {
+    files.push(
+      ...r.files
+        .slice(-4)
+        .reverse()
+        .slice(0, 4 - files.length),
+    );
+    if (files.length === 4) break;
+  }
+  $('recent').replaceChildren(...files.map((f) => tile(f, () => inspect(f))));
+  if (!files.length)
+    $('recent').append(
+      el('small', {
+        textContent: 'As miniaturas aparecerão aqui após o primeiro envio.',
+        style: 'grid-column:1/-1',
+      }),
+    );
 }
+function home() {
+  const a = accounts()[0],
+    n = folders.folders.filter((f) => f.enabled !== false).length;
+  $('avatar').textContent = (a?.name || 'C')[0];
+  recent();
+  if (current) {
+    draw();
+    return;
+  }
+  const last = history()[0];
+  $('status').textContent = !a
+    ? 'Comece seu backup'
+    : !n
+      ? 'Escolha suas pastas'
+      : !last
+        ? 'Pronto para o backup'
+        : last.summary?.split(':')[0] === 'Concluído'
+          ? 'Backup finalizado'
+          : 'Backup interrompido';
+  $('p-title').textContent = !a
+    ? 'Conecte o OneDrive'
+    : !n
+      ? 'Nenhuma pasta ativa'
+      : n === 1
+        ? '1 pasta ativa'
+        : n + ' pastas ativas';
+  $('sync').replaceChildren(
+    icon('upload'),
+    !a ? 'Conectar OneDrive' : !n ? 'Escolher pastas' : 'Fazer backup agora',
+  );
+  $('quota').replaceChildren(...(a ? [spaceCard(a, true)] : []));
+}
+let items = null,
+  loading = null,
+  limit = 90,
+  selecting = false;
+const selected = new Set();
+function invalidate() {
+  items = null;
+  loading = null;
+  selected.clear();
+  limit = 90;
+}
+async function list(pair) {
+  const { files } = await saf.listFiles({ treeUri: pair.uri, recursive: pair.includeSubdirectories });
+  return files.filter(
+    (f) => /^(image|video)\//.test(f.mimeType) && folders.shouldProcessEntry(pair, f.relativePath),
+  );
+}
+const isVideo = (f) => f.mimeType?.startsWith('video/') || /\.(mp4|mov|m4v|3gp|mkv|webm|avi)$/i.test(f.name);
+async function thumbnailUri(uri, size = 280) {
+  try {
+    return 'data:image/jpeg;base64,' + (await saf.preview({ uri, size })).base64;
+  } catch {
+    return '';
+  }
+}
+const observer = new IntersectionObserver((entries) => {
+  for (const e of entries)
+    if (e.isIntersecting) {
+      const t = e.target;
+      observer.unobserve(t);
+      thumbnailUri(t.dataset.uri).then((src) => {
+        if (src && t.isConnected)
+          t.replaceChildren(el('img', { src, alt: '' }), ...(t.dataset.movie ? [icon('play')] : []));
+      });
+    }
+});
+function tile(f, click, small = false) {
+  const t = button('', click);
+  t.className = small ? 'thumb' : 'tile';
+  t.ariaLabel = f.name;
+  if (f.thumb) t.append(el('img', { src: f.thumb, alt: '' }));
+  else if (f.uri) {
+    t.dataset.uri = f.uri;
+    observer.observe(t);
+  }
+  if (isVideo(f)) {
+    t.dataset.movie = 'yes';
+    t.append(icon('play'));
+  } else if (!f.thumb) t.append(icon('image'));
+  return t;
+}
+function inspect(f) {
+  const photo = el('img', { alt: '', hidden: !f.thumb });
+  if (f.thumb) photo.src = f.thumb;
+  if (f.uri)
+    thumbnailUri(f.uri, 960).then((src) => {
+      if (src) {
+        photo.src = src;
+        photo.hidden = false;
+      }
+    });
+  panel(
+    f.name,
+    photo,
+    line(isVideo(f) ? 'video' : 'image', mb(f.size ?? f.before)),
+    f.after
+      ? line('cloud', 'Enviado: ' + mb(f.after))
+      : line('clock', 'Modificado em ' + when(f.lastModified)),
+  );
+}
+async function gallery() {
+  if (!folders.folders.length) {
+    $('more').hidden = $('selection').hidden = true;
+    $('source').textContent = '';
+    $('photos').replaceChildren(
+      empty('image', 'Nenhuma pasta configurada', 'Escolha as pastas que deseja ver aqui.'),
+      button('Escolher pastas', () => show('folders')),
+    );
+    return;
+  }
+  if (!items) {
+    $('source').textContent = 'Lendo pastas…';
+    const request = (loading ??= Promise.allSettled(folders.folders.map(list)));
+    const results = await request;
+    if (request !== loading) return;
+    items = [...new Map(results.flatMap((r) => r.value || []).map((f) => [f.uri, f])).values()].sort(
+      (a, b) => b.lastModified - a.lastModified,
+    );
+    $('source').textContent = results.some((r) => r.status === 'rejected')
+      ? 'Não foi possível ler todas as pastas.'
+      : 'Pastas locais • por data de modificação';
+  }
+  if (active === 'photos') paintGallery();
+}
+function paintGallery() {
+  observer.disconnect();
+  const term = $('query').value.toLocaleLowerCase();
+  const filtered = (items || []).filter((f) => f.relativePath.toLocaleLowerCase().includes(term));
+  const groups = new Map();
+  const date = (n) => new Date(n).toLocaleDateString('pt-BR');
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  for (const f of filtered.slice(0, limit)) {
+    const day = f.lastModified ? date(f.lastModified) : 'Sem data';
+    if (!groups.has(day)) groups.set(day, []);
+    groups.get(day).push(f);
+  }
+  $('photos').replaceChildren();
+  $('more').hidden = filtered.length <= limit;
+  $('selection').hidden = !selecting;
+  $('selection').textContent =
+    selected.size +
+    ' selecionados • ' +
+    mb((items || []).reduce((s, f) => s + (selected.has(f.uri) ? f.size : 0), 0));
+  if (!filtered.length)
+    $('photos').append(empty('image', 'Nenhum resultado', 'Confira as pastas e os filtros.'));
+  for (const [day, files] of groups) {
+    const group = button('', () => {
+      selecting = true;
+      const all = files.every((f) => selected.has(f.uri));
+      for (const f of files) all ? selected.delete(f.uri) : selected.add(f.uri);
+      paintGallery();
+    });
+    group.ariaLabel = 'Selecionar grupo visível';
+    group.append(icon('check'));
+    group.style.opacity = files.every((f) => selected.has(f.uri)) ? '1' : '.45';
+    const grid = el('div', { className: 'grid' });
+    for (const f of files) {
+      const t = tile(f, () => {
+        if (!selecting) return inspect(f);
+        selected.has(f.uri) ? selected.delete(f.uri) : selected.add(f.uri);
+        paintGallery();
+      });
+      t.classList.toggle('selected', selected.has(f.uri));
+      grid.append(t);
+    }
+    $('photos').append(
+      row(
+        el('h2', {
+          textContent: day === date(Date.now()) ? 'Hoje' : day === date(yesterday) ? 'Ontem' : day,
+        }),
+        group,
+      ),
+      grid,
+    );
+  }
+}
+$('more').onclick = () => {
+  limit += 90;
+  paintGallery();
+};
+$('refresh').onclick = () => {
+  invalidate();
+  gallery();
+};
+$('select').onclick = () => {
+  selecting = !selecting;
+  selected.clear();
+  gallery();
+};
+$('search').onclick = () => {
+  const q = $('query');
+  q.hidden = !q.hidden;
+  if (q.hidden) {
+    q.value = '';
+    gallery();
+  } else q.focus();
+};
+$('query').oninput = () => {
+  limit = 90;
+  gallery();
+};
 
 function renderFolders() {
-  $('folders').replaceChildren(...(folders.folders.length ? folders.folders.map(pair => {
-    const toggle = el('input', { type: 'checkbox', className: 'switch', checked: pair.enabled !== false, ariaLabel: 'Ativar sincronização' });
-    toggle.onchange = () => folders.save({ ...pair, enabled: toggle.checked });
-    const now = button('Sincronizar', () => run([folders.folders.find(f => f.id === pair.id)]));
-    now.className = 'small';
-    now.prepend(icon('sync'));
-    now.disabled = Boolean(current);
-    const box = card(el('h3', { textContent: pair.name }),
-      line('cloud', `/${pair.remote}`), line('phone', localPath(pair)),
-      el('div', { className: 'row' }, el('span', { textContent: pair.method === UPLOAD_DELETE ? 'Enviar e excluir' : 'Envio apenas' }), toggle),
-      now);
-    box.onclick = e => { if (!e.target.closest('button, input')) edit(pair); };
-    return box;
-  }) : [empty('folder', 'Adicione sua primeira pasta', 'Toque em “Adicionar pastas” e escolha o que enviar.')]));
+  const all = folders.folders;
+  const covers = new Map();
+  for (const r of history())
+    for (const f of r.files) if (f.thumb && !covers.has(f.pairId)) covers.set(f.pairId, f);
+  $('folders').replaceChildren(
+    ...all.map((pair) => {
+      const toggle = el('input', {
+        type: 'checkbox',
+        className: 'switch',
+        checked: pair.enabled !== false,
+        ariaLabel: 'Ativar ' + pair.name,
+        disabled: !!current,
+      });
+      toggle.onchange = () => {
+        folders.save({ ...pair, enabled: toggle.checked });
+        renderFolders();
+      };
+      const configure = button('', () => edit(pair));
+      configure.className = 'divider item';
+      configure.disabled = !!current;
+      configure.append(
+        icon('settings'),
+        toggle.checked ? qualityLabel(quality(pair)) : 'Backup desativado',
+        icon('next'),
+      );
+      const now = button('Sincronizar', () => run([pair]));
+      now.disabled = !!current;
+      now.prepend(icon('sync'));
+      const thumb = button('', () => edit(pair));
+      thumb.className = 'thumb';
+      thumb.ariaLabel = 'Configurar ' + pair.name;
+      thumb.disabled = !!current;
+      thumb.append(icon('folder'));
+      const box = card(
+        el(
+          'div',
+          { className: 'line' },
+          thumb,
+          el(
+            'div',
+            { className: 'grow' },
+            row(el('h3', { textContent: pair.name }), toggle),
+            el('small', { className: 'line' }, cloud(), pair.remote),
+          ),
+        ),
+        configure,
+        row(
+          el('small', { textContent: pair.method === UPLOAD_DELETE ? 'Enviar e excluir' : 'Envio apenas' }),
+          now,
+        ),
+      );
+      box.classList.add('folder');
+      const last = covers.get(pair.id);
+      if (last) thumb.replaceChildren(el('img', { src: last.thumb, alt: '' }));
+      else if (!current)
+        list(pair)
+          .then(async (files) => {
+            if (!files.length || !box.isConnected) return;
+            const src = await thumbnailUri(files[0].uri);
+            if (src) thumb.replaceChildren(el('img', { src, alt: '' }));
+          })
+          .catch(() => {});
+      return box;
+    }),
+  );
+  if (!all.length)
+    $('folders').append(
+      empty('folder', 'Adicione sua primeira pasta', 'Escolha uma pasta do celular e o destino no OneDrive.'),
+    );
+  $('add').disabled = !!current;
 }
-
+let q, field, forFolder;
+function config(folder) {
+  forFolder = folder;
+  q = folder ? quality(draft) : defaults();
+  field = 'photo';
+  $('scope').textContent = folder ? 'Para novos envios desta pasta' : 'Padrão para novas pastas';
+  $('mp').value = q.mp || 16;
+  $('jpeg').value = q.jpeg || 85;
+  renderOptions();
+  $('qualityDlg').showModal();
+}
+function renderOptions() {
+  const photos = field === 'photo';
+  $('qPhoto').classList.toggle('primary', photos);
+  $('qVideo').classList.toggle('primary', !photos);
+  $('custom').hidden = !photos || q.photo !== 'custom';
+  $('options').replaceChildren(
+    ...Object.entries(photos ? profiles : videoOptions).map(([id, [name, hint]]) => {
+      const radio = el('input', { type: 'radio', name: 'choice', value: id, checked: q[field] === id });
+      radio.onchange = () => {
+        q[field] = id;
+        renderOptions();
+      };
+      return el('label', { className: 'item' }, stack(name, hint), radio);
+    }),
+  );
+  $('other').replaceChildren(
+    icon(photos ? 'video' : 'image'),
+    photos ? 'Vídeos' : 'Fotos',
+    el('small', { textContent: photos ? videoOptions[q.video][0] : profiles[q.photo][0] }),
+    icon('next'),
+  );
+}
+$('qPhoto').onclick = () => {
+  field = 'photo';
+  renderOptions();
+};
+$('qVideo').onclick = () => {
+  field = 'video';
+  renderOptions();
+};
+$('other').onclick = () => (field === 'photo' ? $('qVideo').click() : $('qPhoto').click());
+$('settings').onclick = $('quality').onclick = () => config(false);
+$('editQuality').onclick = () => config(true);
+$('apply').onclick = () => {
+  if (q.photo === 'custom') {
+    for (const id of ['mp', 'jpeg']) {
+      $(id).required = true;
+      if (!$(id).checkValidity()) {
+        $('qPhoto').click();
+        $(id).reportValidity();
+        return;
+      }
+      q[id] = Number($(id).value);
+    }
+  }
+  if (forFolder) {
+    draft.quality = q;
+    $('editQuality').textContent = qualityLabel(q);
+  } else localStorage.cmsDefaults = JSON.stringify(q);
+  $('qualityDlg').close();
+};
 let draft;
 function edit(pair) {
   draft = { ...pair };
-  $('account').replaceChildren(...listAccounts().map(a => el('option', { value: a.id, textContent: a.email })));
-  for (const key of ['name', 'remote', 'filter', 'method']) $(key).value = draft[key];
+  $('editQuality').textContent = qualityLabel(quality(pair));
+  $('delete').hidden = !pair.uri;
+  $('account').replaceChildren(...accounts().map((a) => el('option', { value: a.id, textContent: a.email })));
+  for (const key of ['name', 'remote', 'filter', 'method']) $(key).value = draft[key] ?? '';
   if (draft.accountId) $('account').value = draft.accountId;
-  for (const key of ['includeSubdirectories', 'skipHidden', 'saver']) $(key).checked = draft[key];
+  for (const key of ['includeSubdirectories', 'skipHidden']) $(key).checked = draft[key];
   $('local').textContent = draft.localName || 'Escolher pasta do celular';
   $('editor').showModal();
 }
-$('add').onclick = () => edit({ id: crypto.randomUUID(), name: '', remote: '', filter: '', method: 'upload', enabled: true,
-  includeSubdirectories: false, skipHidden: true, saver: true });
+$('add').onclick = () =>
+  !accounts().length
+    ? show('accounts')
+    : edit({
+        id: crypto.randomUUID(),
+        name: '',
+        remote: '',
+        filter: '',
+        method: 'upload',
+        enabled: true,
+        includeSubdirectories: false,
+        skipHidden: true,
+        quality: defaults(),
+      });
 $('local').onclick = async () => {
   try {
     const picked = await saf.pickDirectory();
@@ -175,77 +838,150 @@ $('local').onclick = async () => {
     $('local').textContent = picked.name;
     $('name').value ||= picked.name;
     $('remote').value ||= `CloudMediaSaver/${picked.name}`;
-  } catch (error) { alert(error.message); }
+  } catch (error) {
+    alert(error.message);
+  }
 };
 $('save').onclick = () => {
   for (const key of ['name', 'filter', 'method']) draft[key] = $(key).value.trim();
-  draft.remote = $('remote').value.split('/').map(p => p.trim()).filter(p => p && p !== '..' && p !== '.').join('/');
+  draft.remote = $('remote')
+    .value.split('/')
+    .map((p) => p.trim())
+    .filter((p) => p && p !== '..' && p !== '.')
+    .join('/');
   draft.accountId = $('account').value;
-  for (const key of ['includeSubdirectories', 'skipHidden', 'saver']) draft[key] = $(key).checked;
-  if (!draft.uri || !draft.name || !draft.remote || !draft.accountId) return alert('Informe conta, pasta local, nome e pasta no OneDrive.');
-  if (draft.method === UPLOAD_DELETE && !confirm('Os arquivos serão APAGADOS do celular após o envio. Com economia de espaço, restará só a versão reduzida. Continuar?')) return;
+  for (const key of ['includeSubdirectories', 'skipHidden']) draft[key] = $(key).checked;
+  if (!draft.uri || !draft.name || !draft.remote || !draft.accountId)
+    return alert('Informe conta, pasta local, nome e pasta no OneDrive.');
+  if (
+    draft.method === UPLOAD_DELETE &&
+    !confirm(
+      'Os arquivos serão APAGADOS do celular após o envio. Com economia de espaço, restará só a versão reduzida. Continuar?',
+    )
+  )
+    return;
   folders.save(draft);
+  invalidate();
   $('editor').close();
   renderFolders();
 };
 $('close').onclick = () => $('editor').close();
-$('delete').onclick = () => { if (confirm('Remover este par de pastas?')) { folders.remove(draft.id); $('editor').close(); renderFolders(); } };
+$('delete').onclick = () => {
+  if (confirm('Remover este par de pastas?')) {
+    folders.remove(draft.id);
+    invalidate();
+    $('editor').close();
+    renderFolders();
+  }
+};
 
-const connected = ok => { if (ok) show('accounts'); };
-const failed = error => alert(error.message);
-const redirect = url => drive.handleRedirect(url).then(connected, failed);
-App.addListener('appUrlOpen', event => redirect(event.url));
+const connected = (ok) => {
+  if (ok) show('accounts');
+};
+const failed = (error) => alert(error.message);
+const redirect = (url) => drive.handleRedirect(url).then(connected, failed);
+App.addListener('appUrlOpen', (event) => redirect(event.url));
 // Se o Android fechou o app durante o login, o retorno chega na abertura.
-App.getLaunchUrl().then(launch => launch?.url && redirect(launch.url)).catch(() => {});
+App.getLaunchUrl()
+  .then((launch) => launch?.url && redirect(launch.url))
+  .catch(() => {});
 function login() {
   if (!CLIENT_ID) return alert('APK gerado sem o ID do aplicativo Microsoft.');
   drive.authenticate(CLIENT_ID).catch(failed);
 }
 $('login').onclick = login;
-video.addListener('progress', e => step({ stage: `Comprimindo vídeo: ${e.percent}%` }));
-$('cancel').onclick = () => { cancelled = true; video.cancel().catch(() => {}); };
-
+video.addListener('progress', (e) => step({ stage: `Comprimindo vídeo: ${e.percent}%` })).catch(() => {});
 async function syncFile(pair, info, dedup) {
+  const profile = quality(pair);
+  await checkpoint();
   const isVideo = info.mimeType.startsWith('video/');
-  let path = `${pair.remote}/${info.relativePath}`, small = null, blob, file;
+  let path = `${pair.remote}/${info.relativePath}`,
+    small = null,
+    blob,
+    file;
   const mp4 = path.replace(/\.[^./]+$/, '') + '.mp4';
   const entry = isVideo ? { name: `${info.uri}|${info.lastModified}`, size: info.size } : null;
   let key = entry;
-  step({ name: info.name, stage: 'Lendo o arquivo' });
+  const tilePreview = el('div', { className: 'thumb' }, icon(isVideo ? 'video' : 'image'));
+  $('preview').replaceChildren(tilePreview);
+  const thumb = thumbnailUri(info.uri, 144).then((src) => {
+    if (src) tilePreview.replaceChildren(el('img', { src, alt: '' }));
+    return src;
+  });
+  step({ started: null, bytes: 0, expected: 0, name: info.name, stage: 'Lendo o arquivo' });
   if (!isVideo) {
-    file = await readSafFile(info.uri, { name: info.name, size: info.size, type: info.mimeType, lastModified: info.lastModified });
+    file = await readSafFile(info.uri, {
+      name: info.name,
+      size: info.size,
+      type: info.mimeType,
+      lastModified: info.lastModified,
+    });
     key = { name: file.name, size: file.size, hash: await DedupStore.computeHash(file) };
   }
+  await checkpoint();
   step({ stage: 'Conferindo no OneDrive' });
   const sentId = dedup.remoteId(key);
-  if (sentId && await drive.exists(pair.accountId, sentId)) return total.skipped++;
-  const found = await drive.findUploaded(pair.accountId, path, info.lastModified)
-    || isVideo && await drive.findUploaded(pair.accountId, mp4, info.lastModified);
-  if (found) { dedup.markSaved(key, found); return total.skipped++; }
+  if (sentId && (await drive.exists(pair.accountId, sentId))) return total.skipped++;
+  const found =
+    (await drive.findUploaded(pair.accountId, path, info.lastModified)) ||
+    (isVideo && (await drive.findUploaded(pair.accountId, mp4, info.lastModified)));
+  if (found) {
+    dedup.markSaved(key, found);
+    return total.skipped++;
+  }
   try {
     if (isVideo) {
-      if (pair.saver) {
+      if (profile.video === 'hd') {
         step({ stage: 'Comprimindo vídeo' });
-        try { small = await video.compress({ uri: info.uri }); }
-        catch (error) { if (!cancelled) log(`${info.relativePath}: enviando original (${error.message})`); }
+        try {
+          small = await video.compress({ uri: info.uri });
+        } catch (error) {
+          if (!cancelled) log(`${info.relativePath}: enviando original (${error.message})`);
+        }
       }
       if (cancelled) return;
       const use = small?.uri && small.size > 0 && small.size < info.size;
       if (use) path = mp4;
       blob = source(use ? small.uri : info.uri, use ? small.size : info.size);
     } else {
-      blob = pair.saver ? await compressPhoto(file) : file;
+      blob = profile.photo === 'original' ? file : await compressPhoto(file, limits(profile));
     }
-    step({ stage: 'Enviando' });
-    const item = await drive.uploadFile(pair.accountId, blob, path, info.lastModified);
+    await checkpoint();
+    step({
+      expected: blob.size,
+      stage: isVideo ? 'Enviando vídeo' : 'Enviando foto',
+      started: Math.max(0.001, (Date.now() - current.start - pausedMs) / 1000),
+    });
+    const item = await drive.uploadFile(pair.accountId, blob, path, info.lastModified, {
+      signal: controller.signal,
+      checkpoint,
+      onBytes: (bytes) => step({ bytes }),
+    });
+    if (!item.id || item.size !== blob.size) throw new Error('Envio não confirmado pelo OneDrive');
     dedup.markSaved(key, item.id);
     total.sent++;
-    current.files.push({ name: info.relativePath, before: info.size, after: blob.size,
-      thumb: file && current.files.length < 200 ? await thumbnail(file) : '' });
-    localStorage.setItem(SAVED, String((Number(localStorage.getItem(SAVED)) || 0) + info.size - blob.size));
+    current.files.push({
+      name: info.relativePath,
+      before: info.size,
+      after: blob.size,
+      pairId: pair.id,
+      thumb: current.files.length < 200 ? await thumb : '',
+    });
+    try {
+      localStorage.setItem(SAVED, String((Number(localStorage.getItem(SAVED)) || 0) + info.size - blob.size));
+    } catch {
+      log('Sem espaço para atualizar a economia acumulada.');
+    }
     persist();
+    if (active === 'home') {
+      if (current.files.length === 1) $('recent').replaceChildren();
+      const latest = current.files.at(-1);
+      $('recent').prepend(tile(latest, () => inspect(latest)));
+      if ($('recent').childElementCount > 4) $('recent').lastChild.remove();
+    }
+    await checkpoint();
     // Só apaga o que acabou de ser enviado e cujo tamanho o OneDrive confirmou.
-    if (pair.method === UPLOAD_DELETE) {
+    if (!cancelled && pair.method === UPLOAD_DELETE) {
       if (item.size === blob.size && (await saf.deleteUri({ uri: info.uri })).ok) total.deleted++;
       else log(`${info.relativePath}: mantido no celular (envio não conferido)`);
     }
@@ -254,7 +990,12 @@ async function syncFile(pair, info, dedup) {
   }
 }
 
-$('sync').onclick = () => run(folders.folders.filter(f => f.enabled !== false));
+$('sync').onclick = () =>
+  !accounts().length
+    ? login()
+    : !folders.folders.some((f) => f.enabled !== false)
+      ? show('folders')
+      : run(folders.folders.filter((f) => f.enabled !== false));
 
 async function run(pairs) {
   if (current) return;
@@ -263,7 +1004,13 @@ async function run(pairs) {
   $('log').replaceChildren();
   $('sync').disabled = true;
   persist();
-  show(active);
+  controller = new AbortController();
+  pausedMs = 0;
+  cancelled = false;
+  $('pause').disabled = false;
+  $('pause').replaceChildren(icon('pause'), 'Pausar');
+  $('preview').replaceChildren();
+  show('home');
   progress = { done: 0, count: 0, start: Date.now(), name: '', stage: 'Lendo as pastas' };
   $('progress-card').hidden = false;
   draw();
@@ -271,35 +1018,51 @@ async function run(pairs) {
   cancelled = false;
   total = { sent: 0, skipped: 0, errors: 0, deleted: 0 };
   try {
-  const media = await saf.requestMediaReadPermissions().catch(() => null);
-  const location = await saf.requestMediaLocationPermission().catch(() => null);
-  if (!media?.granted || media.selectedAccess && !media.fullAccess || !location?.granted) {
-    log('Permita o acesso a todas as fotos e vídeos e à localização das mídias nas configurações do app. Nada foi enviado.');
-    return;
-  }
+    const media = await saf.requestMediaReadPermissions().catch(() => null);
+    const location = await saf.requestMediaLocationPermission().catch(() => null);
+    if (!media?.granted || (media.selectedAccess && !media.fullAccess) || !location?.granted) {
+      log(
+        'Permita o acesso a todas as fotos e vídeos e à localização das mídias nas configurações do app. Nada foi enviado.',
+      );
+      return;
+    }
     await setKeepScreenOn(true);
-    const queue = [], read = [];
+    const queue = [],
+      read = [];
     for (const pair of pairs) {
+      if (cancelled) break;
       const dedup = new DedupStore({ providerId: `onedrive:${pair.accountId}:${pair.remote}` });
       try {
         const { files } = await saf.listFiles({ treeUri: pair.uri, recursive: pair.includeSubdirectories });
         for (const info of files) {
-          if (/^(image|video)\//.test(info.mimeType) && folders.shouldProcessEntry(pair, info.relativePath)) queue.push({ pair, info, dedup });
+          if (/^(image|video)\//.test(info.mimeType) && folders.shouldProcessEntry(pair, info.relativePath))
+            queue.push({ pair, info, dedup });
         }
         read.push(pair);
-      } catch (error) { total.errors++; log(`${pair.name}: ${error.message}`); }
+      } catch (error) {
+        total.errors++;
+        log(`${pair.name}: ${error.message}`);
+      }
     }
     step({ count: queue.length, start: Date.now() });
     for (const { pair, info, dedup } of queue) {
       if (cancelled) break;
-      try { await syncFile(pair, info, dedup); }
-      catch (error) { total.errors++; log(`${info.relativePath}: ${error.message}`); }
-      step({ done: progress.done + 1 });
+      try {
+        await syncFile(pair, info, dedup);
+      } catch (error) {
+        if (cancelled) break;
+        total.errors++;
+        log(`${info.relativePath}: ${error.message}`);
+      }
+      step({ done: progress.done + 1, expected: 0 });
     }
-    if (!cancelled) for (const pair of read) updateAccount(pair.accountId, { lastSync: new Date().toLocaleString('pt-BR') });
+    if (!cancelled)
+      for (const pair of read)
+        updateAccount(pair.accountId, { lastSync: new Date().toLocaleString('pt-BR') });
     current.summary = `${cancelled ? 'Cancelado' : 'Concluído'}: ${total.sent} enviados, ${total.skipped} já no OneDrive, ${total.deleted} apagados do celular, ${total.errors} erros.`;
     log(current.summary);
   } finally {
+    pause(false);
     await setKeepScreenOn(false);
     clearInterval(timer);
     progress = null;
@@ -308,7 +1071,9 @@ async function run(pairs) {
     current.end = Date.now();
     persist();
     current = null;
+    invalidate();
+    quotaCache.clear();
     show(active);
   }
 }
-show('accounts');
+show('home');

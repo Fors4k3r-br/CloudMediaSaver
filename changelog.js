@@ -1,8 +1,13 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.15';
-export const APP_BUILD = 19;
+export const APP_VERSION = '0.4.16';
+export const APP_BUILD = 20;
 
 export const CHANGELOG = [
+  {version:'0.4.16',build:20,date:'2026-12-30',changes:[
+    'Nova navegação com Início, Fotos, Pastas, Nuvens e Menu.',
+    'Progresso compacto durante a navegação e pausa entre blocos.',
+    'Qualidade independente de fotos JPEG e vídeos por pasta.'
+  ]},
   {
     version: '0.4.15',
     build: 19,

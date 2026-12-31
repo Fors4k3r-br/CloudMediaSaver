@@ -5,9 +5,11 @@ const AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0';
 const CHUNK = 320 * 1024 * 16; // múltiplo de 320 KiB, exigido pelo Graph
 // HTTP nativo: o login por código não aceita chamadas com CORS.
 async function post(path, data) {
-  const res = await CapacitorHttp.post({ url: `${AUTH}/${path}`,
+  const res = await CapacitorHttp.post({
+    url: `${AUTH}/${path}`,
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    data: new URLSearchParams(data).toString() });
+    data: new URLSearchParams(data).toString(),
+  });
   return typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
 }
 
@@ -16,26 +18,38 @@ const ACCOUNTS = 'cloudMediaSaver_accounts_v1';
 const tokens = new Map();
 const REDIRECT = 'cloudmediasaver://auth';
 const SCOPE = 'Files.ReadWrite User.Read offline_access';
-const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const base64url = (bytes) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 
 export const listAccounts = () => JSON.parse(localStorage.getItem(ACCOUNTS)) || [];
 export function updateAccount(id, changes) {
-  const all = listAccounts(), old = all.find(a => a.id === id);
-  localStorage.setItem(ACCOUNTS, JSON.stringify([...all.filter(a => a.id !== id), { ...old, id, ...changes }]));
+  const all = listAccounts(),
+    old = all.find((a) => a.id === id);
+  localStorage.setItem(
+    ACCOUNTS,
+    JSON.stringify([...all.filter((a) => a.id !== id), { ...old, id, ...changes }]),
+  );
 }
 export function removeAccount(id) {
   tokens.delete(id);
-  localStorage.setItem(ACCOUNTS, JSON.stringify(listAccounts().filter(a => a.id !== id)));
+  localStorage.setItem(ACCOUNTS, JSON.stringify(listAccounts().filter((a) => a.id !== id)));
 }
 
 async function access(id) {
   const cached = tokens.get(id);
   if (cached && Date.now() < cached.expires) return cached.value;
-  const account = listAccounts().find(a => a.id === id);
+  const account = listAccounts().find((a) => a.id === id);
   if (!account) throw new Error('Escolha uma conta para esta pasta');
-  const res = await post('token', { client_id: account.clientId, refresh_token: account.refresh,
-    grant_type: 'refresh_token', scope: SCOPE });
+  const res = await post('token', {
+    client_id: account.clientId,
+    refresh_token: account.refresh,
+    grant_type: 'refresh_token',
+    scope: SCOPE,
+  });
   if (!res.access_token) throw new Error(`Reconecte a conta ${account.email}`);
   tokens.set(id, { value: res.access_token, expires: Date.now() + (res.expires_in - 60) * 1000 });
   if (res.refresh_token) updateAccount(id, { refresh: res.refresh_token });
@@ -43,9 +57,13 @@ async function access(id) {
 }
 
 const DRIVE = 'https://graph.microsoft.com/v1.0/me/drive';
-const encode = path => path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
-const graph = (token, url, body) => fetch(url, { method: 'POST',
-  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const encode = (path) => path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+const graph = (token, url, body) =>
+  fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
 
 async function failure(action, res) {
   const { error } = await res.json().catch(() => ({}));
@@ -56,8 +74,11 @@ async function failure(action, res) {
 async function createFolders(token, segments) {
   for (let i = 0; i < segments.length; i++) {
     const parent = i ? `root:/${encode(segments.slice(0, i).join('/'))}:` : 'root';
-    const res = await graph(token, `${DRIVE}/${parent}/children`,
-      { name: segments[i], folder: {}, '@microsoft.graph.conflictBehavior': 'fail' });
+    const res = await graph(token, `${DRIVE}/${parent}/children`, {
+      name: segments[i],
+      folder: {},
+      '@microsoft.graph.conflictBehavior': 'fail',
+    });
     if (!res.ok && res.status !== 409) throw await failure('Não foi possível criar a pasta no OneDrive', res);
   }
 }
@@ -67,12 +88,20 @@ export const onedriveProvider = {
 
   /** Abre a página da Microsoft; o retorno chega por cloudmediasaver://auth. */
   async authenticate(clientId) {
-    const verifier = random(), state = random();
+    const verifier = random(),
+      state = random();
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
     localStorage.setItem(PENDING, JSON.stringify({ clientId, verifier, state }));
-    const query = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: REDIRECT,
-      scope: SCOPE, state, code_challenge: base64url(new Uint8Array(digest)), code_challenge_method: 'S256',
-      prompt: 'select_account' });
+    const query = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      redirect_uri: REDIRECT,
+      scope: SCOPE,
+      state,
+      code_challenge: base64url(new Uint8Array(digest)),
+      code_challenge_method: 'S256',
+      prompt: 'select_account',
+    });
     await Browser.open({ url: `${AUTH}/authorize?${query}` });
   },
 
@@ -84,28 +113,41 @@ export const onedriveProvider = {
     if (!pending || params.get('state') !== pending.state) return false;
     localStorage.removeItem(PENDING);
     if (!params.get('code')) throw new Error(params.get('error_description') || 'Login cancelado');
-    const res = await post('token', { client_id: pending.clientId, grant_type: 'authorization_code',
-      code: params.get('code'), redirect_uri: REDIRECT, code_verifier: pending.verifier, scope: SCOPE });
+    const res = await post('token', {
+      client_id: pending.clientId,
+      grant_type: 'authorization_code',
+      code: params.get('code'),
+      redirect_uri: REDIRECT,
+      code_verifier: pending.verifier,
+      scope: SCOPE,
+    });
     if (!res.access_token) throw new Error(res.error_description || 'Falha no login');
     const headers = { Authorization: `Bearer ${res.access_token}` };
     const me = await (await fetch('https://graph.microsoft.com/v1.0/me', { headers })).json();
     if (!me.id) throw new Error('Não foi possível identificar a conta');
-    updateAccount(me.id, { clientId: pending.clientId, refresh: res.refresh_token,
-      name: me.displayName, email: me.mail || me.userPrincipalName });
+    updateAccount(me.id, {
+      clientId: pending.clientId,
+      refresh: res.refresh_token,
+      name: me.displayName,
+      email: me.mail || me.userPrincipalName,
+    });
     tokens.delete(me.id);
     return true;
   },
 
   async quota(account) {
-    const res = await fetch(`${DRIVE}?$select=quota`, { headers: { Authorization: `Bearer ${await access(account)}` } });
+    const res = await fetch(`${DRIVE}?$select=quota`, {
+      headers: { Authorization: `Bearer ${await access(account)}` },
+    });
     if (!res.ok) throw await failure('Não foi possível consultar o espaço', res);
     return (await res.json()).quota;
   },
 
   /** Confirma que o item enviado continua no OneDrive (fora da lixeira). */
   async exists(account, id) {
-    const res = await fetch(`${DRIVE}/items/${encodeURIComponent(id)}?$select=id,deleted`,
-      { headers: { Authorization: `Bearer ${await access(account)}` } });
+    const res = await fetch(`${DRIVE}/items/${encodeURIComponent(id)}?$select=id,deleted`, {
+      headers: { Authorization: `Bearer ${await access(account)}` },
+    });
     if (res.status === 404) return false;
     if (!res.ok) throw await failure('Não foi possível consultar o OneDrive', res);
     return !(await res.json()).deleted;
@@ -113,8 +155,9 @@ export const onedriveProvider = {
 
   /** Item no mesmo caminho e com a mesma data, ou null. */
   async findUploaded(account, path, lastModified) {
-    const res = await fetch(`${DRIVE}/root:/${encode(path)}?$select=id,fileSystemInfo`,
-      { headers: { Authorization: `Bearer ${await access(account)}` } });
+    const res = await fetch(`${DRIVE}/root:/${encode(path)}?$select=id,fileSystemInfo`, {
+      headers: { Authorization: `Bearer ${await access(account)}` },
+    });
     if (res.status === 404) return null;
     if (!res.ok) throw await failure('Não foi possível consultar o OneDrive', res);
     const item = await res.json();
@@ -123,7 +166,7 @@ export const onedriveProvider = {
   },
 
   /** Retorna o item criado ({ id, size }). */
-  async uploadFile(account, blob, path, lastModified) {
+  async uploadFile(account, blob, path, lastModified, { signal, checkpoint, onBytes } = {}) {
     if (!blob.size) throw new Error('Arquivo vazio');
     const token = await access(account);
     const item = { '@microsoft.graph.conflictBehavior': 'rename' };
@@ -137,11 +180,17 @@ export const onedriveProvider = {
     if (!start.ok) throw await failure('OneDrive recusou o envio', start);
     const { uploadUrl } = await start.json();
     for (let at = 0; at < blob.size; at += CHUNK) {
+      await checkpoint?.();
       const end = Math.min(at + CHUNK, blob.size);
-      const res = await fetch(uploadUrl, { method: 'PUT',
-        headers: { 'Content-Range': `bytes ${at}-${end - 1}/${blob.size}` }, body: await blob.slice(at, end) });
+      const res = await fetch(uploadUrl, {
+        signal,
+        method: 'PUT',
+        headers: { 'Content-Range': `bytes ${at}-${end - 1}/${blob.size}` },
+        body: await blob.slice(at, end),
+      });
       if (!res.ok) throw new Error(`Envio interrompido (${res.status})`);
+      onBytes?.(end);
       if (end === blob.size) return res.json();
     }
-  }
+  },
 };

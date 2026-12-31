@@ -1,40 +1,177 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>CloudMediaSaver</title><link rel="icon" href="./favicon.ico">
-<style>:root{color-scheme:light dark;--a:light-dark(#0f766e,#5eead4);--card:light-dark(#f2f4f5,#1a1f20)}
-body{font-family:system-ui;margin:auto;max-width:32rem;padding-bottom:6rem}[hidden]{display:none!important}
-.top{position:sticky;top:0;background:Canvas;z-index:1;padding-top:env(safe-area-inset-top)}
-header{display:flex;align-items:center;gap:.5rem;padding:.6rem 1rem;color:var(--a);font-size:1.3rem}header strong{flex:1}
-nav{display:flex;border-bottom:1px solid #8885}nav button{flex:1;border:0;border-bottom:3px solid transparent;border-radius:0;background:none}nav button.on{color:var(--a);border-color:var(--a)}
-main{display:block;min-height:75vh;padding:0 1rem}.card{background:var(--card);border:1px solid #8885;border-radius:16px;padding:.8rem 1rem;margin:.8rem 0;overflow-wrap:anywhere}
-h3{margin:.2rem 0;text-align:center;color:var(--a)}p{margin:.4rem 0}.row{display:flex;justify-content:space-between;align-items:center}
-button,select,input:not([type=checkbox]){font:inherit;padding:.6rem .8rem;border-radius:10px;border:1px solid #8888}
-.switch{appearance:none;width:3rem;height:1.6rem;border-radius:1rem;background:#8888;position:relative;margin:0}
-.switch::after{content:"";position:absolute;width:1.2rem;height:1.2rem;border-radius:50%;background:#fff;top:.2rem;left:.2rem}
-.switch:checked{background:#0f766e}.switch:checked::after{left:1.6rem}
-#add{position:fixed;right:1rem;bottom:calc(1rem + env(safe-area-inset-bottom));background:#0f766e;color:#fff;border-radius:18px;padding:1rem}
-label{display:block;margin:.8rem 0}label>select,label>input:not([type=checkbox]){width:100%;box-sizing:border-box}
-dialog{width:88%;border-radius:12px}ul{padding-left:1.1rem}li{overflow-wrap:anywhere}.icon svg{width:1.2em;height:1.2em;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;vertical-align:middle}
-.line{display:flex;gap:.6rem;align-items:center}.empty{text-align:center;padding:3rem 1rem}.empty .icon{display:block;font-size:3rem;color:var(--a)}
-.big{font-size:1.4rem;font-weight:700;color:var(--a)}.thumb{width:48px;height:48px;object-fit:cover;border-radius:8px}
-progress{width:100%;height:.8rem;accent-color:#0f766e}button.small{padding:.35rem .7rem;font-size:.9rem}#cancel{color:light-dark(#b91c1c,#fca5a5)}#files{padding:0;list-style:none}
-</style></head>
-<body><div class="top"><header><img src="./logo.png" width="34" alt=""><strong>CloudMediaSaver</strong><button id="sync" aria-label="Sincronizar pastas ativas">⟳</button></header>
-<nav><button data-tab="accounts">Contas</button><button data-tab="folders">Pastas</button><button data-tab="history">Histórico</button></nav></div>
-<main id="main"><div id="progress-card" class="card" hidden><div class="row"><strong id="p-title"></strong><button id="cancel">Cancelar</button></div>
-<progress id="p-bar" max="100" value="0"></progress><p>Tempo estimado: <b id="p-eta"></b></p><p>Tempo decorrido: <b id="p-time"></b></p>
-<p>Velocidade atual: <b id="p-speed"></b></p><p>Etapa: <span id="p-stage"></span></p><p>Arquivo: <code id="p-file"></code></p></div>
-<section id="tab-history" hidden><div id="history"></div></section>
-<section id="tab-folders" hidden><div class="card row"><span>Sincronização automática<br><small>Em breve</small></span><input type="checkbox" class="switch" disabled aria-label="Sincronização automática"></div>
-<div id="folders"></div><ul id="log"></ul></section>
-<section id="tab-accounts"><div id="accounts"></div><button id="login">Adicionar conta OneDrive</button></section>
-<p style="text-align:center"><small id="version"></small></p></main>
-<button id="add">＋ Adicionar pastas</button>
-<dialog id="editor"><h3>Par de pastas</h3><label>Nome<input id="name"></label><label>Conta<select id="account"></select></label>
-<label>Pasta no celular<br><button type="button" id="local"></button></label><label>Pasta no OneDrive<input id="remote"></label>
-<label>Método<select id="method"><option value="upload">Envio apenas</option><option value="upload-delete">Enviar e excluir do celular</option></select></label>
-<label><input id="includeSubdirectories" type="checkbox"> Incluir subpastas</label><label><input id="skipHidden" type="checkbox"> Ignorar arquivos ocultos</label>
-<label>Filtro por nome (ex.: *.jpg, VID_*)<input id="filter"></label><label><input id="saver" type="checkbox"> Economia de espaço (16 MP / 1080p)</label>
-<button id="save">Salvar</button><button id="close">Fechar</button><button id="delete">Remover</button></dialog>
-<dialog id="detail"><h3>Detalhes</h3><ul id="files"></ul><button id="detail-close">Fechar</button></dialog>
-<script type="module" src="./src/app.js"></script></body></html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>CloudMediaSaver</title>
+    <link rel="icon" href="./favicon.ico" />
+    <script>
+      document.documentElement.style.colorScheme = localStorage.cmsTheme || 'light dark';
+    </script>
+    <link rel="stylesheet" href="./src/app.css" />
+  </head>
+  <body>
+    <main id="main">
+      <section id="tab-home">
+        <header>
+          <img src="./logo.png" width="38" alt="" />
+          <h1>CloudMediaSaver</h1>
+          <button id="avatar" class="avatar" aria-label="Abrir menu"></button>
+        </header>
+        <div class="hero">
+          <h2 id="status"></h2>
+          <div id="p-title"></div>
+        </div>
+        <div id="idle">
+          <button id="sync" class="primary"></button>
+          <div id="quota"></div>
+          <button class="card item" data-icon="clean" id="clean">
+            Liberar espaço<small>Em breve</small>
+          </button>
+        </div>
+        <div class="card" id="progress-card" hidden>
+          <div class="row"><b class="line" id="target">OneDrive</b><strong id="percent"></strong></div>
+          <progress id="p-bar" max="100"></progress>
+          <div class="row">Tempo estimado<span id="p-eta"></span></div>
+          <div class="row">Tempo decorrido<span id="p-time"></span></div>
+          <div class="row">Velocidade atual<span id="p-speed"></span></div>
+          <div class="line file">
+            <div id="preview"></div>
+            <div>
+              <b id="p-stage"></b>
+              <div id="p-file"></div>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="cancel">Cancelar</button><button id="pause" class="primary"></button>
+          </div>
+        </div>
+        <div class="row">
+          <h2>Últimos envios</h2>
+          <button id="all">Ver todos</button>
+        </div>
+        <div id="recent"></div>
+        <ul id="log"></ul>
+      </section>
+      <section id="tab-photos" hidden>
+        <header>
+          <h1>Fotos</h1>
+          <button data-icon="search" id="search" aria-label="Pesquisar"></button
+          ><button id="select" data-icon="check" aria-label="Selecionar"></button>
+        </header>
+        <input type="search" id="query" placeholder="Pesquisar por arquivo ou pasta" hidden />
+        <div class="row">
+          <small id="source"></small><button id="refresh" data-icon="sync" aria-label="Atualizar"></button>
+        </div>
+        <div id="selection" hidden></div>
+        <div id="photos"></div>
+        <button id="more" hidden>Mostrar mais</button>
+      </section>
+      <section id="tab-folders" hidden>
+        <header>
+          <h1>Pastas</h1>
+          <button id="settings" data-icon="gear" aria-label="Qualidade padrão"></button>
+        </header>
+        <p>Escolha as pastas para backup.</p>
+        <div id="folders"></div>
+        <button class="primary" id="add">＋ Adicionar pasta</button>
+      </section>
+      <section id="tab-accounts" hidden>
+        <header><h1>Nuvens</h1></header>
+        <div id="accounts"></div>
+        <div class="coast"></div>
+        <button id="login" class="primary">＋ Adicionar conta</button>
+      </section>
+      <section id="tab-menu" hidden>
+        <header><h1>Menu</h1></header>
+        <div id="profile" class="hero line"></div>
+        <h2>Backup</h2>
+        <div class="card list">
+          <button id="quality" data-icon="gear">Qualidade do backup</button>
+          <div class="item" data-icon="upload">Backup automático<small>Em breve</small></div>
+          <button id="runs" data-icon="clock">Histórico de envios</button>
+          <button id="free" data-icon="clean">Liberar espaço</button>
+        </div>
+        <h2>Aplicativo</h2>
+        <div class="card list">
+          <label class="item" data-icon="theme"
+            >Aparência<select id="theme">
+              <option value="light dark">Sistema</option>
+              <option value="light">Claro</option>
+              <option value="dark">Escuro</option>
+            </select></label
+          >
+          <button id="diagnostics" data-icon="pulse">Diagnóstico</button>
+          <button id="about" data-icon="info">Sobre o CloudMediaSaver</button>
+        </div>
+        <p id="version"></p>
+      </section>
+      <section id="tab-history" hidden>
+        <header>
+          <button id="back" data-icon="back" aria-label="Voltar"></button>
+          <h1>Histórico</h1>
+        </header>
+        <div id="history"></div>
+      </section>
+    </main>
+    <footer>
+      <button id="mini" hidden>
+        <span class="row"><b id="mini-title"></b><span id="mini-val"></span></span
+        ><progress max="100" id="mini-bar"></progress>
+      </button>
+      <nav>
+        <button data-tab="home" data-icon="home">Início</button
+        ><button data-tab="photos" data-icon="image">Fotos</button
+        ><button data-tab="folders" data-icon="folder">Pastas</button
+        ><button data-tab="accounts" data-icon="cloud">Nuvens</button
+        ><button data-tab="menu" data-icon="menu">Menu</button>
+      </nav>
+    </footer>
+    <dialog id="qualityDlg">
+      <header>
+        <button data-close data-icon="back" aria-label="Voltar"></button>
+        <h2>Qualidade do backup</h2>
+      </header>
+      <p id="scope"></p>
+      <div class="actions"><button id="qPhoto">Fotos</button><button id="qVideo">Vídeos</button></div>
+      <div id="options" class="card list"></div>
+      <div id="custom" hidden>
+        <label>Resolução máxima (MP)<input id="mp" type="number" min="1" max="64" /></label
+        ><label>Qualidade JPEG (%)<input id="jpeg" type="number" min="1" max="100" /></label>
+      </div>
+      <button id="other" class="card item"></button
+      ><button id="apply" class="primary">Salvar alterações</button>
+    </dialog>
+    <dialog id="info">
+      <h2 id="caption"></h2>
+      <div id="body"></div>
+      <button class="primary" data-close>Fechar</button>
+    </dialog>
+    <dialog id="editor">
+      <h3>Configurar pasta</h3>
+      <label>Nome<input id="name" /></label><label>Conta<select id="account"></select></label>
+      <label>Pasta no celular<br /><button type="button" id="local"></button></label
+      ><label>Pasta no OneDrive<input id="remote" /></label>
+      <label
+        >Método<select id="method">
+          <option value="upload">Envio apenas</option>
+          <option value="upload-delete">Enviar e excluir do celular</option>
+        </select></label
+      >
+      <label><input id="includeSubdirectories" type="checkbox" /> Incluir subpastas</label
+      ><label><input id="skipHidden" type="checkbox" /> Ignorar arquivos ocultos</label>
+      <label>Filtro por nome (ex.: *.jpg, VID_*)<input id="filter" /></label
+      ><button id="editQuality"></button>
+      <div class="actions">
+        <button id="close">Cancelar</button><button class="primary" id="save">Salvar</button>
+      </div>
+      <button id="delete">Remover</button>
+    </dialog>
+    <dialog id="detail">
+      <h3>Detalhes</h3>
+      <ul id="files"></ul>
+      <button id="detail-close">Fechar</button>
+    </dialog>
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
