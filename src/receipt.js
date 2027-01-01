@@ -42,11 +42,12 @@ export async function identical(blob, item, checkpoint) {
   return bytesToHex(hash.digest()) === expected.toLowerCase();
 }
 
-export async function stageJobs(journal, account, jobs) {
+export async function stageJobs(journal, account, jobs, inspectOnly = false) {
   for (let i = 0; i < jobs.length; i += 128) {
     const batch = jobs.slice(i, i + 128);
     const { rows } = await journal.stage({
       account,
+      inspectOnly,
       keys: batch.map((j) => j.signature),
       cached: batch.map((j) => !!j.cached),
     });

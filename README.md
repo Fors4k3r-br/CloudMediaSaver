@@ -6,6 +6,16 @@ O workflow manual Gerar APK / AAB Android gera o instalador.
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
+## Nova tentativa de compressão
+
+No **Histórico → Detalhes**, use **Tentar comprimir novamente** na execução que enviou originais por segurança. O botão também reconhece registros da v0.4.28 com a decisão e o hash do envio. Mantenha a pasta ativa, o mesmo perfil de movimento e a qualidade de fotos daquela pasta. O card da pasta e o editor mostram a regra efetiva para fotos, vídeos e fotos em movimento.
+
+A confirmação autoriza substituir no OneDrive somente os originais correspondentes por cópias menores com movimento. A tentativa manual roda em segundo plano. Ela confere o registro local, o hash do arquivo do celular, o identificador e a versão remota, além do hash remoto quando disponível. A substituição usa a versão confirmada como condição na criação da sessão de envio. Alterações de arquivo, perfil ou destino podem impedir a tentativa. O original no celular é mantido. Uma nova falha de conversão não reenvia o mesmo original. Os backups normais continuam usando o índice.
+
+Na cópia temporária para o codificador, o app remove a espera inicial da faixa de áudio Samsung, sem mudar a posição dos dados de mídia. Após medir o atraso do AAC, restaura a espera da gravação. O histórico registra a etapa e os valores esperados e encontrados nas divergências de duração, quantidade de quadros e outros testes de integridade. A proteção continua ativa se a estrutura não for reconhecida.
+
+O resumo separa fotos comprimidas com movimento, originais mantidos por segurança, erros de envio ou leitura e espaço economizado. A economia é a diferença entre o tamanho local e o enviado. Uma cópia já existente que não foi reenviada não soma nova economia.
+
 ## Fotos em movimento Samsung
 
 Em **Menu → Sincronização e conflitos → Fotos com movimento, HDR e retrato**, escolha **Comprimir preservando o movimento**, selecione a qualidade e salve. O perfil inicial é **Equilibrado**. A instalação continua usando a regra anterior até você mudar a opção. A qualidade de fotos da pasta precisa permitir compressão. O perfil de vídeos avulsos é independente.

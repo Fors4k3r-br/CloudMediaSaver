@@ -85,10 +85,27 @@ public class VideoPlugin extends Plugin {
             }
             if (!Base64.encodeToString(hash.digest(), Base64.NO_WRAP).equals(call.getString("digest")))
                 throw new IOException("A foto mudou durante a leitura");
+            // Verify the original digest first. Only the private temporary MP4 is patched.
+            org.json.JSONArray patches = call.getArray("patches");
+            if (patches != null) {
+                if (patches.length() > 7) throw new IOException("Plano de áudio inválido");
+                try (RandomAccessFile copy = new RandomAccessFile(file,"rw")) {
+                    for (int i=0; i<patches.length(); i++) {
+                        org.json.JSONObject word = patches.getJSONObject(i);
+                        int at = word.getInt("at");
+                        if (at < 8 || at+4L > copy.length()) throw new IOException("Posição MP4 inválida");
+                        copy.seek(at);
+                        if (copy.readInt() != word.getInt("expected"))
+                            throw new IOException("Cabeçalho MP4 divergente");
+                        copy.seek(at);
+                        copy.writeInt((int)word.getLong("value"));
+                    }
+                }
+            }
             call.resolve(new JSObject().put("uri", Uri.fromFile(file).toString()));
         } catch (Exception e) {
             if (file != null) file.delete();
-            call.reject("Falha ao extrair o movimento", e);
+            call.reject("Falha ao extrair o movimento • " + e.getMessage(), e);
         }
     }
 
@@ -221,7 +238,7 @@ public class VideoPlugin extends Plugin {
                     ? AudioAlignment.motionDelay(a,b) : AudioAlignment.delay(a,b));
             result.put("rate",b.rate);
             call.resolve(result);
-        } catch(Exception e){call.reject("Falha ao conferir sincronismo do áudio",e);}
+        } catch(Exception e){call.reject("Falha ao conferir sincronismo do áudio • " + e.getMessage(),e);}
     }
 
     @PluginMethod

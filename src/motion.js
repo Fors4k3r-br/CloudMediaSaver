@@ -1,4 +1,4 @@
-import { restoreVideoDates } from './mp4Dates.js';
+import { motionInputPlan, restoreVideoDates } from './mp4Dates.js';
 
 export const motionProfiles = {
   high: { label: 'Alta qualidade', jpeg: 95, height: 1080, mbps: 7, audioKbps: 128 },
@@ -157,21 +157,35 @@ export async function assembleMotion(data, photo, movie, quality, encode = encod
 }
 
 export async function compressMotion(file, data, uri, id, video, source, checkpoint) {
-  let input, output;
+  let input,
+    output,
+    phase = 'Leitura Samsung',
+    trace = '',
+    retryable = false;
   try {
     const photo = parseMotion(data);
     const { offset, end } = photo,
       target = motionProfiles[id];
     const original = file.slice(offset, end);
+    phase = 'Preparação MP4';
+    retryable = true;
+    const { patches, delay } = await motionInputPlan(original, checkpoint);
+    trace = 'Início do áudio ' + (delay * 1000).toFixed(2) + ' ms';
     const hash = await crypto.subtle.digest('SHA-256', data.subarray(offset, end));
     const digest = btoa(String.fromCharCode(...new Uint8Array(hash)));
-    input = await video.motionInput({ uri, offset, length: end - offset, digest });
+    input = await video.motionInput({ uri, offset, length: end - offset, digest, patches });
     await checkpoint();
+    phase = 'Codificação HEVC';
     output = await video.compress({ uri: input.uri, ...target, motion: true });
     if (!output.uri || !output.size || output.size >= original.size)
       return { blob: file, reason: 'Original • vídeo já compacto' };
     await checkpoint();
+    phase = 'Sincronismo AAC';
     const alignment = await video.audioDelay({ uri: input.uri, converted: output.uri, motion: true });
+    trace = alignment.rate
+      ? trace + ' • compensação AAC ' + ((alignment.samples * 1000) / alignment.rate).toFixed(2) + ' ms'
+      : 'Sem áudio na origem';
+    phase = 'Validação MP4';
     const fixed = await restoreVideoDates(original, source(output.uri, output.size), checkpoint, {
       ...alignment,
       motion: true,
@@ -181,15 +195,27 @@ export async function compressMotion(file, data, uri, id, video, source, checkpo
       await checkpoint();
       chunks.push(await fixed.slice(i, Math.min(i + 524288, fixed.size)));
     }
+    phase = 'Reconstrução JPEG e SEF';
     const result = await assembleMotion(data, photo, new Blob(chunks), target.jpeg);
     if (result.size >= file.size) return { blob: file, reason: 'Original • sem economia de espaço' };
     const preview = await createImageBitmap(result);
     preview.close();
-    return { blob: result, reason: 'Movimento preservado • ' + target.label };
+    return {
+      blob: result,
+      outcome: 'motion',
+      reason: 'Movimento preservado • ' + target.label + ' • ' + trace,
+    };
   } catch (error) {
     // A pause, a network interruption or cancellation must still stop the upload.
     await checkpoint();
-    return { blob: file, reason: 'Original por segurança • ' + error.message };
+    return {
+      blob: file,
+      outcome: 'safety',
+      retryable,
+      reason: ['Original por segurança', motionProfiles[id]?.label, phase, error.message, trace]
+        .filter(Boolean)
+        .join(' • '),
+    };
   } finally {
     for (const temp of [input, output]) if (temp?.uri) await video.remove({ uri: temp.uri }).catch(() => {});
   }

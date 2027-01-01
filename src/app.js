@@ -1,3 +1,11 @@
+import {
+  folderQuality,
+  retryFiles,
+  retryRemote,
+  retrySource,
+  backupStats,
+  backupSummary,
+} from './motionBackup.js';
 import { compressMotion, motionProfile, motionProfiles } from './motion.js';
 import { openBatch, batchKey, restoreQueue, counters } from './batch.js';
 import { BackupStorage, HISTORY, boundedHistory } from './storage.js';
@@ -303,7 +311,7 @@ function renderHistory() {
               }),
               el('p', {
                 className: 'big',
-                textContent: `${mb(r.files.reduce((n, f) => n + f.before - f.after, 0))} economizados`,
+                textContent: `${formatSize(r.stats?.saved ?? r.files.reduce((n, f) => n + f.before - f.after, r.resumedStats?.saved || 0))} economizados`,
               }),
               el('p', { textContent: r.summary || `${r.files.length} enviados` }),
               button('Detalhes', () => details(r)),
@@ -321,6 +329,31 @@ function renderHistory() {
 }
 
 function details(r) {
+  const targets = retryFiles(r);
+  const retry = $('retryMotion');
+  retry.hidden = !journal || targets.size === 0;
+  retry.disabled = !!current || launching;
+  retry.textContent = 'Tentar comprimir novamente (' + targets.size + ')';
+  retry.onclick = () => {
+    const ids = new Set(
+      [...targets.values()]
+        .filter((f) => f.details.profile.motion === motionProfile(prefs))
+        .map((f) => f.pairId),
+    );
+    const pairs = folders.folders.filter(
+      (p) => ids.has(p.id) && p.enabled !== false && quality(p).photo !== 'original',
+    );
+    if (specialMode(prefs) !== 'motion' || !pairs.length)
+      return alert('Ative a pasta, permita compressão e selecione o mesmo perfil de movimento deste backup.');
+    if (
+      !confirm(
+        'Repetir apenas as compressões que falharam neste backup? Uma cópia menor com movimento substituirá o original no OneDrive somente se os arquivos continuarem iguais. O original no celular será mantido.',
+      )
+    )
+      return;
+    $('detail').close();
+    launchManual(pairs, r.start);
+  };
   $('files').replaceChildren(
     ...r.files.map((f) =>
       el(
@@ -333,7 +366,9 @@ function details(r) {
           'div',
           {},
           el('strong', { textContent: f.name }),
-          el('p', { textContent: `Original ${mb(f.before)} · enviado ${mb(f.after)}` }),
+          el('p', {
+            textContent: `Original ${mb(f.before)} · ${f.uploaded === false ? 'mantido na nuvem' : 'enviado'} ${mb(f.after)}`,
+          }),
           el('small', { textContent: f.reason || '' }),
         ),
       ),
@@ -1015,8 +1050,16 @@ for (const [id, preset] of Object.entries(motionProfiles))
 function updateMotionFields() {
   $('motionSettings').hidden = $('special').value !== 'motion';
   const q = motionProfiles[$('motionProfile').value];
-  $('motionHint').textContent = 'JPEG ' + q.jpeg + '% • até ' + q.height + 'p • ' +
-    q.mbps.toLocaleString('pt-BR') + ' Mbps • AAC ' + q.audioKbps + ' kbps';
+  $('motionHint').textContent =
+    'JPEG ' +
+    q.jpeg +
+    '% • até ' +
+    q.height +
+    'p • ' +
+    q.mbps.toLocaleString('pt-BR') +
+    ' Mbps • AAC ' +
+    q.audioKbps +
+    ' kbps';
 }
 $('special').onchange = $('motionProfile').onchange = updateMotionFields;
 $('saveRules').onclick = async () => {
@@ -1195,7 +1238,11 @@ function renderFolders() {
       trash.append(icon('trash'));
       const configure = button('', () => edit(pair));
       configure.disabled = !!current;
-      cardAction(configure, 'settings', toggle.checked ? qualityLabel(quality(pair)) : 'Backup desativado');
+      cardAction(
+        configure,
+        'settings',
+        toggle.checked ? folderQuality(quality(pair), prefs) : 'Backup desativado',
+      );
       const now = button('Sincronizar', () => run([pair]));
       now.disabled = !!current || !toggle.checked;
       now.prepend(icon('sync'));
@@ -1335,7 +1382,7 @@ function cardAction(control, symbol, text) {
   control.replaceChildren(icon(symbol), el('span', { textContent: text }), icon('next'));
 }
 function showQuality(profile) {
-  const text = qualityLabel(profile);
+  const text = folderQuality(profile, prefs);
   cardAction($('editQuality'), 'settings', text);
   $('editQuality').ariaLabel = 'Alterar qualidade. ' + text;
 }
@@ -1521,6 +1568,19 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   await checkpoint();
   const signature = backupKey(pair, info, profile);
   const cacheable = info.size > 0 && info.lastModified > 0;
+  if (
+    job.retryFile &&
+    (signature !== job.signature ||
+      specialMode(prefs) !== 'motion' ||
+      !retrySource(job.retryFile, job.record, info, { ...profile, motion: motionProfile(prefs) }) ||
+      (job.upload && job.upload.retryStart !== current.retryStart))
+  ) {
+    log(
+      info.relativePath +
+        ' • Nova tentativa ignorada. A origem, a configuração ou o registro de envio mudou.',
+    );
+    return;
+  }
   if (job.record?.pendingDelete) {
     const record = job.record;
     const entry = {
@@ -1535,7 +1595,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     await settle(pair, info, signature, record, entry);
     return total.skipped++;
   }
-  if (cacheable && index.matches(signature, rule) && !job.upload) return total.skipped++;
+  if (!job.retryFile && cacheable && index.matches(signature, rule) && !job.upload) return total.skipped++;
   const isVideo = info.mimeType.startsWith('video/');
   let transfer = cacheable ? job.upload : null;
   let retainTemp = !!transfer?.temp;
@@ -1583,12 +1643,17 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   key.providerId = JSON.stringify([dedup.providerId, info.relativePath, variant(profile, info.mimeType)]);
   if (!isVideo && special && specialMode(prefs) === 'original')
     key.providerId = JSON.stringify([dedup.providerId, info.relativePath, 'original']);
-  const preserveMotion = !isVideo && special && profile.photo !== 'original' && specialMode(prefs) === 'motion';
+  const preserveMotion =
+    !isVideo && special && profile.photo !== 'original' && specialMode(prefs) === 'motion';
   if (preserveMotion) {
     profile.motion = motionProfile(prefs);
     key.providerId = JSON.stringify([dedup.providerId, info.relativePath, 'motion-' + profile.motion]);
   }
   const identity = isVideo ? (cacheable ? JSON.stringify([entry.name, entry.size]) : null) : key.hash;
+  if (job.retryFile && (!preserveMotion || identity !== job.retryFile.details.sent256)) {
+    log(info.relativePath + ' • Conteúdo local alterado. Nenhuma substituição.');
+    return;
+  }
   const local = { identity, profile, mime: info.mimeType };
   const remember = (id, tag, extra = {}) => {
     if (cacheable) index.remember(signature, { id, tag, ...local, ...extra });
@@ -1617,13 +1682,18 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   const sentId = dedup.remoteId(key);
   const saved = cacheable ? job.record : null;
   const known = saved?.id ? saved : { id: sentId, tag: dedup.tag(key) };
-  if (!transfer?.session && known.id && (cacheable || !isVideo)) {
+  if (!job.retryFile && !transfer?.session && known.id && (cacheable || !isVideo)) {
     const item = await drive.itemById(pair.accountId, known.id);
     await checkpoint();
     if (hasProof(known, item, rule)) {
       const prior = saved?.profile ? saved : index.rows.get(signature);
       current.matched++;
       await confirmItem(item, known.kept, {
+        special: prior?.special,
+        sent256: prior?.sent256,
+        sent1: prior?.sent1,
+        motionOutcome: prior?.motionOutcome,
+        motionRetryable: prior?.motionRetryable,
         unknown: !prior || prior.unknown,
         original: prior?.original,
         profile: prior?.profile || profile,
@@ -1655,7 +1725,11 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
         after: item.size,
         details,
         pairId: pair.id,
-        reason: 'Envio recuperado • ' + (record.pendingDelete ? 'exclusão pendente' : 'original mantido'),
+        uploaded: true,
+        reason:
+          (details.motionReason ? details.motionReason + ' • ' : '') +
+          'Envio recuperado • ' +
+          (record.pendingDelete ? 'exclusão pendente' : 'original mantido'),
       };
       current.files.push(entry);
       await settle(pair, info, signature, record, entry);
@@ -1743,7 +1817,11 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       if (profile.photo === 'original' || (special && specialMode(prefs) === 'original')) blob = file;
       else if (preserveMotion && file.type === 'image/jpeg') {
         step({ stage: 'Comprimindo foto em movimento • ' + motionProfiles[profile.motion].label });
-        ({ blob, reason } = await compressMotion(file, bytes, info.uri, profile.motion, video, source, checkpoint));
+        const result = await compressMotion(file, bytes, info.uri, profile.motion, video, source, checkpoint);
+        ({ blob, reason } = result);
+        local.motionOutcome = result.outcome;
+        local.motionRetryable = !!result.retryable;
+        local.motionReason = reason;
       } else if (file.type !== 'image/jpeg') {
         blob = file;
         reason = 'Original mantido • formato sem recompressão';
@@ -1765,6 +1843,24 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       : blob === file;
     const remote = await drive.findUploaded(pair.accountId, path);
     await checkpoint();
+    if (job.retryFile) {
+      const previous = job.record;
+      if (!retryRemote(previous, remote, identity)) {
+        log(info.relativePath + ' • Cópia remota diferente ou não confirmada. Nenhuma substituição.');
+        return;
+      }
+      if (local.original || local.motionOutcome !== 'motion' || blob.size >= file.size) {
+        current.files.push({
+          ...job.retryFile,
+          uploaded: false,
+          reason: 'Nova tentativa • ' + reason + ' • Original mantido no OneDrive e no celular',
+          details: { ...job.retryFile.details, ...local },
+        });
+        if (transfer) await persistTransfer(null);
+        return total.skipped++;
+      }
+      replace = remote;
+    }
     const continuing =
       transfer?.session?.uploadUrl &&
       transfer.path === path &&
@@ -1772,7 +1868,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       sameTarget(transfer.target, remote) &&
       (!remote || (transfer.rule === rule && transfer.mode === current.mode));
     if (continuing && transfer.replace) replace = remote;
-    if (remote && !continuing) {
+    if (!job.retryFile && remote && !continuing) {
       if (await identical(blob, remote, checkpoint)) {
         current.matched++;
         await confirmItem(remote);
@@ -1817,8 +1913,14 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       mode: current.mode,
     };
     details.special = special;
+    if (preserveMotion) {
+      details.motionOutcome = local.motionOutcome;
+      details.motionRetryable = local.motionRetryable;
+      details.motionReason = reason;
+    }
     if (journal && cacheable) details.pendingDelete = deletionPlan(pair, info, details, prefs);
     const context = {
+      retryStart: current.retryStart,
       details,
       rule,
       mode: current.mode,
@@ -1865,6 +1967,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     const record = await confirmItem(confirmed, undefined, details);
     total.sent++;
     current.files.push({
+      uploaded: true,
       name: info.relativePath,
       before: info.size,
       after: blob.size,
@@ -1904,7 +2007,7 @@ $('sync').onclick = () =>
       : run(folders.folders.filter((f) => f.enabled !== false));
 
 let launching = false;
-async function launchManual(pairs) {
+async function launchManual(pairs, retryStart) {
   if (launching || current) return;
   launching = true;
   $('sync').disabled = true;
@@ -1920,6 +2023,7 @@ async function launchManual(pairs) {
       network: prefs.network,
       notifyEnd: prefs.notifyEnd,
       pairIds: ids,
+      retryStart,
     });
     if (!result.ok) throw new Error('Já existe um backup. Aguarde ou retome a execução pendente.');
     show('home');
@@ -1931,10 +2035,11 @@ async function launchManual(pairs) {
     $('sync').disabled = false;
   }
 }
-async function run(pairs, mode = 'manual', batchId, previousProgress) {
+async function run(pairs, mode = 'manual', batchId, previousProgress, retryStart) {
   if (current) return;
   if (!pairs.length) return log('Adicione ou ative um par de pastas.');
   if (mode === 'manual' && scheduler && !background) return launchManual(pairs);
+  const retryTargets = retryStart ? retryFiles(history().find((r) => r.start === retryStart)) : null;
   const rule = prefs[mode],
     fast = prefs.fast;
   const indexes = new Map(),
@@ -1959,6 +2064,7 @@ async function run(pairs, mode = 'manual', batchId, previousProgress) {
   current = {
     mode,
     conflicts: 0,
+    retryStart,
     locked: false,
     checked: 0,
     sizeOnly: 0,
@@ -2055,6 +2161,12 @@ async function run(pairs, mode = 'manual', batchId, previousProgress) {
         for (const info of files) {
           if (!/^(image|video)\//.test(info.mimeType) || !folders.shouldProcessEntry(pair, info.relativePath))
             continue;
+          const retryFile = retryTargets?.get(JSON.stringify([pair.id, info.relativePath]));
+          if (
+            retryTargets &&
+            (!retryFile || retryFile.before !== info.size || info.mimeType !== 'image/jpeg')
+          )
+            continue;
           const signature = backupKey(pair, info, quality(pair));
           if (
             info.size > 0 &&
@@ -2066,21 +2178,31 @@ async function run(pairs, mode = 'manual', batchId, previousProgress) {
             continue;
           }
           jobs.push({
+            retryFile,
             pair,
             info,
             dedup,
             signature,
             cached:
-              info.size > 0 && info.lastModified > 0 && indexes.get(pair.accountId).matches(signature, rule),
+              !retryFile &&
+              info.size > 0 &&
+              info.lastModified > 0 &&
+              indexes.get(pair.accountId).matches(signature, rule),
           });
         }
-        if (journal) await stageJobs(journal, pair.accountId, jobs);
+        if (journal) await stageJobs(journal, pair.accountId, jobs, !!retryTargets);
         for (const job of jobs) candidates.push(job);
         read.push(pair);
       } catch (error) {
         total.errors++;
         log(`${pair.name}: ${error.message}`);
       }
+    }
+    if (retryTargets && !candidates.length) {
+      current.summary = 'Nova tentativa sem arquivos elegíveis. Confira o histórico e a pasta de origem.';
+      current.attention = true;
+      log(current.summary);
+      return;
     }
     const { queue, completed, cached } = restoreQueue(
       candidates,
@@ -2091,6 +2213,7 @@ async function run(pairs, mode = 'manual', batchId, previousProgress) {
     );
     const errors = total.errors;
     total = counters(completed);
+    current.resumedStats = backupStats(completed);
     total.skipped += cached;
     total.errors = errors;
     current.resumed = queue.filter((job) => job.resume).length;
@@ -2124,7 +2247,7 @@ async function run(pairs, mode = 'manual', batchId, previousProgress) {
         });
         await syncFile(pair, info, dedup, resolveConflict, indexes.get(pair.accountId), rule, job);
         if (cancelled || current.interrupted) break;
-        if (before === current.files.length)
+        if (!job.retryFile && before === current.files.length)
           log(
             info.relativePath +
               ' • Original mantido • ' +
@@ -2136,7 +2259,10 @@ async function run(pairs, mode = 'manual', batchId, previousProgress) {
           (total.sent > prior.sent || total.skipped > prior.skipped)
         ) {
           const record = job.confirmed || job.record;
+          const row = current.files.length > before ? current.files.at(-1) : null;
           await batch.save(batchKey(job, rule), {
+            outcome: row?.details?.motionOutcome,
+            saved: row?.uploaded ? Math.max(0, row.before - row.after) : 0,
             id: record?.id,
             tag: record?.tag,
             sent: total.sent - prior.sent,
@@ -2178,7 +2304,16 @@ async function run(pairs, mode = 'manual', batchId, previousProgress) {
     if (!cancelled)
       for (const pair of read)
         updateAccount(pair.accountId, { lastSync: new Date().toLocaleString('pt-BR') });
-    current.summary = `${cancelled ? 'Cancelado' : 'Concluído'}: ${total.sent} enviados, ${total.skipped} já no OneDrive, ${total.deleted} apagados do celular, ${total.errors} erros.`;
+    current.stats = backupStats(completed, current.files);
+    if (retryTargets) {
+      current.stats.blocked = Math.max(0, retryTargets.size - total.sent - total.skipped - total.errors);
+      if (current.stats.blocked && !cancelled) current.attention = true;
+    }
+    current.summary = backupSummary(total, current.stats, cancelled);
+    if (retryTargets && total.sent === 0 && !total.skipped && !total.errors && !cancelled) {
+      current.summary += ' • Nenhuma cópia elegível para substituição. Consulte os detalhes.';
+      current.attention = true;
+    }
     if (current.restoredBytes)
       current.summary += ' ' + mb(current.restoredBytes) + ' reaproveitados do envio anterior.';
     if (current.conflicts) {
@@ -2190,7 +2325,15 @@ async function run(pairs, mode = 'manual', batchId, previousProgress) {
       current.attention = true;
     }
     if (total.errors && !cancelled) current.retry = true;
-    if (background && total.errors === 0 && !cancelled && !current.conflicts && !current.files.length)
+    if (
+      background &&
+      !current.attention &&
+      !retryTargets &&
+      total.errors === 0 &&
+      !cancelled &&
+      !current.conflicts &&
+      !current.files.length
+    )
       current.quiet = true;
     log(current.summary);
   } finally {
@@ -2283,7 +2426,13 @@ async function runWorker() {
     rpc('finish', manual ? { attention: true, summary: 'Nenhuma pasta selecionada está ativa.' } : {});
     return;
   }
-  await run(pairs, manual ? 'manual' : 'automatic', job.batchId, job.previousProgress);
+  await run(
+    pairs,
+    manual ? 'manual' : 'automatic',
+    job.batchId,
+    job.previousProgress,
+    manual ? job.retryStart : undefined,
+  );
 }
 async function startApp() {
   if (journal) {

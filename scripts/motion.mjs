@@ -51,7 +51,24 @@ function segment(tag, body) {
   h.writeUInt16BE(b.length + 2, 2);
   return Buffer.concat([h, b]);
 }
-const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from('ftypmp42'), Buffer.alloc(150)]);
+// A video-only container reaches the mock encoder and its simulated audio failure.
+function atom(name, ...parts) {
+  const payload = Buffer.concat(parts),
+    size = Buffer.alloc(4);
+  size.writeUInt32BE(payload.length + 8);
+  return Buffer.concat([size, Buffer.from(name), payload]);
+}
+const mp4 = Buffer.concat([
+  atom('ftyp', Buffer.from('mp42    ')),
+  atom(
+    'moov',
+    atom(
+      'trak',
+      atom('mdia', atom('hdlr', Buffer.alloc(8), Buffer.from('vide')), atom('minf', atom('stbl'))),
+    ),
+  ),
+  atom('mdat', Buffer.alloc(150)),
+]);
 const motion = Buffer.concat([le(1), le(16), Buffer.from('MotionPhoto_Data'), mp4]);
 const directory = Buffer.concat([
   Buffer.from('SEFH'),

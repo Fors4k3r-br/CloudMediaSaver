@@ -4,8 +4,14 @@ const type = (a) => String.fromCharCode(...a.subarray(4, 8));
 const size32 = (a) => view(a).getUint32(0);
 const header = (a) => (size32(a) === 1 ? 16 : 8);
 const same = (a, b) => a.length === b.length && a.every((v, i) => b[i] === v);
-function ensure(ok) {
-  if (!ok) throw new Error('Não foi possível validar os metadados MP4');
+function ensure(ok, detail = 'estrutura ou limites de um bloco inválidos') {
+  if (!ok) throw new Error('MP4 • ' + detail);
+}
+function measured(ok, name, expected, found) {
+  ensure(ok, name + ' • esperado ' + expected + ' • encontrado ' + found);
+}
+function ms(seconds) {
+  return (seconds * 1000).toFixed(2).replace('.', ',') + ' ms';
 }
 function boxLength(a, available) {
   const size = size32(a) === 1 ? Number(view(a).getBigUint64(8)) : size32(a) || available;
@@ -97,11 +103,16 @@ function records(moov) {
 function copyDates(input, output, verify = false) {
   const original = records(input);
   const base = dates(original.get('movie'));
-  ensure(base[0] !== 0n);
+  ensure(base[0] !== 0n, 'data de criação ausente');
   for (const [key, target] of records(output)) {
     const expected = original.has(key) ? dates(original.get(key)) : base;
     const actual = dates(target, verify ? undefined : expected);
-    ensure(actual.every((v, i) => v === expected[i]));
+    measured(
+      actual.every((v, i) => v === expected[i]),
+      'datas ' + key,
+      expected.join('/'),
+      actual.join('/'),
+    );
   }
 }
 // O Android grava localização em udta/©xyz e fuso e FPS em meta/mdta.
@@ -190,61 +201,150 @@ function syncAudio(input, output, { samples = 0, rate = 0 } = {}) {
 }
 // The Samsung MP4s use an empty edit for the time between shutter video
 // start and first sound. AAC encoder priming is a separate media offset.
+const field = (a, delta = 0) => header(a) + (a[header(a)] === 1 ? 20 : 12) + delta;
+const scale = (a) => view(a).getUint32(field(a));
+function duration(a, track = false, value) {
+  const p = field(a, track ? 8 : 4),
+    wide = a[header(a)] === 1;
+  if (value !== undefined) {
+    ensure(Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff);
+    if (wide) view(a).setBigUint64(p, BigInt(value));
+    else view(a).setUint32(p, value);
+  }
+  return wide ? Number(view(a).getBigUint64(p)) : view(a).getUint32(p);
+}
+function tracks(movie) {
+  const result = {};
+  for (const track of children(movie).filter((a) => type(a) === 'trak')) {
+    const media = get(track, 'mdia'),
+      handler = get(media, 'hdlr');
+    const kind = view(handler).getUint32(header(handler) + 8);
+    const key = kind === 0x736f756e ? 'audio' : kind === 0x76696465 ? 'video' : null;
+    ensure(key && !result[key], 'faixa MP4 desconhecida ou duplicada');
+    result[key] = {
+      track,
+      tk: get(track, 'tkhd'),
+      md: get(media, 'mdhd'),
+      table: get(get(media, 'minf'), 'stbl'),
+    };
+  }
+  ensure(result.video, 'faixa de vídeo ausente');
+  return result;
+}
+const frames = (t) => view(get(t.table, 'stsz')).getUint32(16);
+// Samsung sometimes includes the empty edit in mdhd. stts counts media only.
+function span(t) {
+  const table = get(t.table, 'stts'),
+    v = view(table);
+  const n = v.getUint32(12);
+  ensure(n > 0 && 16 + 8 * n === table.length, 'tabela de tempos stts inválida');
+  let sum = 0,
+    count = 0;
+  for (let pos = 16; pos < table.length; pos += 8) {
+    count += v.getUint32(pos);
+    sum += v.getUint32(pos) * v.getUint32(pos + 4);
+  }
+  measured(
+    Number.isSafeInteger(sum) && count === frames(t) && scale(t.md) > 0,
+    'amostras stts',
+    frames(t),
+    count,
+  );
+  return sum / scale(t.md);
+}
+const codec = (t) => String.fromCharCode(...get(t.table, 'stsd').subarray(20, 24));
+
+// Keep the capture offset separate from AAC encoder priming. Only a leading empty
+// edit and an untrimmed sound track can be safely normalized without remuxing.
+function audioTimeline(audio, clock) {
+  const seconds = span(audio),
+    edits = get(audio.track, 'edts');
+  if (!edits) return { delay: 0, seconds };
+  const list = get(edits, 'elst');
+  ensure(list && list[8] <= 1, 'edição de áudio elst ausente ou incompatível');
+  const e = view(list),
+    wide = list[8] === 1,
+    step = wide ? 20 : 12,
+    count = e.getUint32(12);
+  ensure(
+    (count === 1 || count === 2) && list.length === 16 + count * step,
+    'lista de edição de áudio inválida',
+  );
+  const entry = (i) => {
+    const at = 16 + i * step;
+    ensure(e.getUint32(at + step - 4) === 65536, 'velocidade de áudio incompatível');
+    return {
+      duration: (wide ? Number(e.getBigUint64(at)) : e.getUint32(at)) / clock,
+      time: wide ? Number(e.getBigInt64(at + 8)) : e.getInt32(at + 4),
+    };
+  };
+  const first = entry(0),
+    last = entry(count - 1);
+  ensure((count === 1 || first.time === -1) && last.time === 0, 'corte de áudio original não suportado');
+  measured(
+    Math.abs(last.duration - seconds) < 0.025,
+    'duração AAC original (tolerância de 25 ms)',
+    ms(seconds),
+    ms(last.duration),
+  );
+  return { delay: count === 2 ? first.duration : 0, seconds: last.duration, edits };
+}
+
+// Word offsets refer only to the temporary MP4. A free box keeps stco/co64 valid.
+export async function motionInputPlan(file, checkpoint = async () => {}) {
+  const { bytes, pos } = await movie(file, checkpoint);
+  const { audio, video } = tracks(bytes);
+  if (!audio) return { patches: [], delay: 0 };
+  const mvhd = get(bytes, 'mvhd'),
+    clock = scale(mvhd);
+  ensure(clock > 0, 'escala de tempo inválida');
+  const { edits, delay } = audioTimeline(audio, clock);
+  if (!edits || !delay) return { patches: [], delay };
+  const patches = [];
+  function patch(box, at, value) {
+    ensure(
+      at + 4 <= box.length && Number.isInteger(value) && value >= 0 && value <= 0xffffffff,
+      'campo de tempo fora dos limites',
+    );
+    patches.push({
+      at: pos + box.byteOffset - bytes.byteOffset + at,
+      expected: view(box).getInt32(at),
+      value,
+    });
+  }
+  function setDuration(box, ticks, track = false) {
+    const at = field(box, track ? 8 : 4);
+    if (box[header(box)] === 1) patch(box, at, 0);
+    patch(box, at + (box[header(box)] === 1 ? 4 : 0), ticks);
+  }
+  const sound = span(audio),
+    ticks = Math.round(sound * clock);
+  patch(edits, 4, 0x66726565);
+  setDuration(audio.md, Math.round(sound * scale(audio.md)));
+  setDuration(audio.tk, ticks, true);
+  setDuration(mvhd, Math.max(duration(video.tk, true), ticks));
+  return { patches, delay };
+}
 function syncMotion(input, output, { samples, rate }) {
-  const field = (a, delta = 0) => header(a) + (a[header(a)] === 1 ? 20 : 12) + delta;
-  const scale = (a) => view(a).getUint32(field(a));
-  function duration(a, track = false, value) {
-    const p = field(a, track ? 8 : 4),
-      wide = a[header(a)] === 1;
-    if (value !== undefined) {
-      ensure(Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff);
-      if (wide) view(a).setBigUint64(p, BigInt(value));
-      else view(a).setUint32(p, value);
-    }
-    return wide ? Number(view(a).getBigUint64(p)) : view(a).getUint32(p);
-  }
-  function tracks(movie) {
-    const result = {};
-    for (const track of children(movie).filter((a) => type(a) === 'trak')) {
-      const media = get(track, 'mdia'),
-        handler = get(media, 'hdlr');
-      const kind = view(handler).getUint32(header(handler) + 8);
-      const key = kind === 0x736f756e ? 'audio' : kind === 0x76696465 ? 'video' : null;
-      ensure(key && !result[key]);
-      result[key] = {
-        track,
-        tk: get(track, 'tkhd'),
-        md: get(media, 'mdhd'),
-        table: get(get(media, 'minf'), 'stbl'),
-      };
-    }
-    ensure(result.video);
-    return result;
-  }
   const a = tracks(input),
     b = tracks(output);
   const clock = scale(get(input, 'mvhd')),
     mvhd = get(output, 'mvhd'),
     hz = scale(mvhd);
-  const frames = (t) => view(get(t.table, 'stsz')).getUint32(16);
-  // Samsung sometimes includes the empty edit in mdhd. stts counts media only.
-  function span(t) {
-    const table = get(t.table, 'stts'),
-      v = view(table);
-    const n = v.getUint32(12);
-    ensure(n > 0 && 16 + 8 * n === table.length);
-    let sum = 0,
-      count = 0;
-    for (let pos = 16; pos < table.length; pos += 8) {
-      count += v.getUint32(pos);
-      sum += v.getUint32(pos) * v.getUint32(pos + 4);
-    }
-    ensure(Number.isSafeInteger(sum) && count === frames(t));
-    return sum / scale(t.md);
-  }
-  const codec = (t) => String.fromCharCode(...get(t.table, 'stsd').subarray(20, 24));
-  ensure(clock && hz && frames(a.video) > 0 && frames(a.video) === frames(b.video));
-  ensure(['hvc1', 'hev1'].includes(codec(b.video)) && Math.abs(span(a.video) - span(b.video)) < 0.045);
+  ensure(clock && hz, 'escala de tempo MP4 inválida');
+  measured(
+    frames(a.video) > 0 && frames(a.video) === frames(b.video),
+    'quadros de vídeo',
+    frames(a.video),
+    frames(b.video),
+  );
+  measured(['hvc1', 'hev1'].includes(codec(b.video)), 'codec de vídeo', 'HEVC', codec(b.video));
+  measured(
+    Math.abs(span(a.video) - span(b.video)) < 0.045,
+    'duração do vídeo (tolerância de 45 ms)',
+    ms(span(a.video)),
+    ms(span(b.video)),
+  );
   // A 90-degree rotation may be stored in tkhd or baked into the pixels.
   function aspect(t) {
     const tk = t.tk,
@@ -254,32 +354,42 @@ function syncMotion(input, output, { samples, rate }) {
     const rotated = v.getInt32(tk.length - 44) === 0;
     return rotated ? h / w : w / h;
   }
-  ensure(Math.abs(aspect(a.video) - aspect(b.video)) < 0.015);
-  ensure(!!a.audio === !!b.audio);
+  measured(
+    Math.abs(aspect(a.video) - aspect(b.video)) < 0.015,
+    'proporção do vídeo',
+    aspect(a.video).toFixed(3),
+    aspect(b.video).toFixed(3),
+  );
+  measured(!!a.audio === !!b.audio, 'faixas de áudio', Number(!!a.audio), Number(!!b.audio));
   if (!a.audio) {
     ensure(!rate && !samples);
     return output;
   }
-  ensure(
-    codec(b.audio) === 'mp4a' && rate > 0 && Number.isInteger(samples) && samples >= 0 && samples <= rate / 2,
+  measured(codec(b.audio) === 'mp4a', 'codec de áudio', 'AAC', codec(b.audio));
+  measured(
+    rate > 0 && Number.isInteger(samples) && samples >= 0 && samples <= rate / 2,
+    'atraso do codificador',
+    '0 a 500 ms',
+    ms(samples / rate),
   );
-  const edits = get(a.audio.track, 'edts');
-  let delay = 0,
-    seconds = span(a.audio);
-  if (edits) {
-    const list = get(edits, 'elst'),
-      e = view(list);
-    ensure(list[8] === 0 && e.getUint32(12) === 2 && e.getInt32(20) === -1 && e.getInt32(32) === 0);
-    delay = e.getUint32(16) / clock;
-    seconds = e.getUint32(28) / clock;
-    ensure(Math.abs(seconds - span(a.audio)) < 0.025);
-  }
+  const { delay, seconds } = audioTimeline(a.audio, clock);
   const start = Math.round(delay * hz);
   const skip = Math.round((samples * scale(b.audio.md)) / rate);
   const available = span(b.audio) - skip / scale(b.audio.md);
-  ensure(Math.abs(available - seconds) < 0.055 && Math.abs(start / hz - delay) <= 0.002);
+  measured(
+    Math.abs(available - seconds) < 0.055,
+    'duração AAC após compensação (tolerância de 55 ms)',
+    ms(seconds),
+    ms(available),
+  );
+  measured(Math.abs(start / hz - delay) <= 0.002, 'início do áudio', ms(delay), ms(start / hz));
   const length = Math.round(Math.min(seconds, available) * hz);
-  ensure(length > 0 && Math.abs(length / hz - seconds) < 0.025);
+  measured(
+    length > 0 && Math.abs(length / hz - seconds) < 0.025,
+    'áudio útil (tolerância de 25 ms)',
+    ms(seconds),
+    ms(length / hz),
+  );
   const edit = new Uint8Array(start ? 32 : 20),
     e = view(edit);
   e.setUint32(4, start ? 2 : 1);

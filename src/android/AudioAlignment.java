@@ -78,11 +78,11 @@ final class AudioAlignment {
     static int motionDelay(Sample src, Sample dst) {
         if (src.rate == 0 && dst.rate == 0) return 0;
         if (src.rate != dst.rate || src.rate <= 0)
-            throw new IllegalStateException("Taxas de áudio incompatíveis");
+            throw new IllegalStateException("Taxa de áudio esperada " + src.rate + " Hz, encontrada " + dst.rate + " Hz");
         int limit = Math.min(src.rate / 2, Math.max(4096, dst.length - src.length + 4096));
         if (dst.length == dst.pcm.length) limit = src.rate / 2;
         int n = Math.min(src.length, dst.length - limit);
-        if (n < 8192) throw new IllegalStateException("Áudio insuficiente");
+        if (n < 8192) throw new IllegalStateException("Esperadas pelo menos 8192 amostras, encontradas " + n);
         double best = -1;
         int lag = 0;
         for (int offset=0; offset<=limit; offset++) {
@@ -90,9 +90,11 @@ final class AudioAlignment {
             if (score > best) { best=score; lag=offset; }
         }
         int end = Math.min(src.length, dst.length - lag);
-        if (best < .65 || correlation(src,dst,lag,0,end/2,3) < .6 ||
-                correlation(src,dst,lag,end/2,end,3) < .6)
-            throw new IllegalStateException("Sincronismo inconclusivo");
+        double first = correlation(src,dst,lag,0,end/2,3);
+        double last = correlation(src,dst,lag,end/2,end,3);
+        if (best < .65 || first < .6 || last < .6)
+            throw new IllegalStateException(String.format(java.util.Locale.US,
+                "Sincronismo inconclusivo • correlação mínima 0.65/0.60/0.60, encontrada %.3f/%.3f/%.3f", best, first, last));
         return lag;
     }
 

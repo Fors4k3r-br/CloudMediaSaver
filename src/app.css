@@ -633,10 +633,13 @@ li {
   margin-bottom: 10px;
 }
 .divider.item span {
+  white-space: pre-line;
+  text-align: left;
   min-width: 0;
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
+#retryMotion { width:100%; margin-bottom:12px; }
 .scopeChoice {
   width: 100%;
   padding: 14px;

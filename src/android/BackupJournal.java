@@ -57,6 +57,7 @@ public class BackupJournal extends Plugin {
                         }
                         rows.put(row);
                     }
+                    if (call.getBoolean("inspectOnly", false)) continue;
                     db.execSQL("INSERT OR IGNORE INTO jobs(account,signature) VALUES (?,?)", args);
                     db.execSQL("UPDATE jobs SET pending=1 WHERE account=? AND signature=? AND pending=0", args);
                 }

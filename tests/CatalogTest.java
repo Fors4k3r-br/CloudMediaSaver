@@ -33,6 +33,33 @@ public class CatalogTest {
         }
         JSObject result()throws Exception{return future.get(40,TimeUnit.SECONDS);}
     }
+    @Test public void temporaryMotionEdits() throws Exception {
+        Context c=RuntimeEnvironment.getApplication();
+        Uri uri=Uri.parse("content://example.motion/photo.jpg");
+        byte[] data=new byte[100];
+        data[35]=7;
+        byte[] source=data.clone();
+        org.robolectric.Shadows.shadowOf(c.getContentResolver()).registerInputStream(
+            uri,new java.io.ByteArrayInputStream(data));
+        String hash=android.util.Base64.encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(Arrays.copyOfRange(data,24,88)),android.util.Base64.NO_WRAP);
+        br.com.cloudmediasaver.video.VideoPlugin plugin=new br.com.cloudmediasaver.video.VideoPlugin(){
+            @Override public Context getContext(){return c;}
+        };
+        JSArray edits=new JSArray();
+        edits.put(new JSObject().put("at",8).put("expected",7).put("value",42));
+        JSObject options=new JSObject().put("uri",uri.toString()).put("offset",24)
+            .put("length",64).put("digest",hash).put("patches",edits);
+        Call call=new Call(options);
+        plugin.motionInput(call);
+        java.io.File copy=new java.io.File(Uri.parse(call.result().getString("uri")).getPath());
+        try {
+            byte[] expected=Arrays.copyOfRange(data,24,88);
+            expected[11]=42;
+            assertArrayEquals(expected, java.nio.file.Files.readAllBytes(copy.toPath()));
+            assertArrayEquals(source,data);
+        } finally {copy.delete();}
+    }
     static class Provider extends ContentProvider {
         int queries;
         public boolean onCreate(){return true;}
