@@ -1,4 +1,4 @@
-// Leitura por intervalos. Os dados codificados (mdat) nunca são decodificados nem movidos.
+// Leitura por intervalos para vídeos. Nas fotos em movimento, só o AAC muda de posição.
 const view = (a) => new DataView(a.buffer, a.byteOffset, a.byteLength);
 const type = (a) => String.fromCharCode(...a.subarray(4, 8));
 const size32 = (a) => view(a).getUint32(0);
@@ -291,7 +291,7 @@ function audioTimeline(audio, clock) {
 }
 
 // Word offsets refer only to the temporary MP4. A free box keeps stco/co64 valid.
-export async function motionInputPlan(file, checkpoint = async () => {}) {
+export async function motionInputPlan(file, checkpoint = async () => {}, preserve = false) {
   const { bytes, pos } = await movie(file, checkpoint);
   const { audio, video } = tracks(bytes);
   if (!audio) return { patches: [], delay: 0 };
@@ -299,7 +299,7 @@ export async function motionInputPlan(file, checkpoint = async () => {}) {
     clock = scale(mvhd);
   ensure(clock > 0, 'escala de tempo inválida');
   const { edits, delay } = audioTimeline(audio, clock);
-  if (!edits || !delay) return { patches: [], delay };
+  if (preserve || !edits || !delay) return { patches: [], delay, hasAudio: true };
   const patches = [];
   function patch(box, at, value) {
     ensure(
@@ -323,7 +323,7 @@ export async function motionInputPlan(file, checkpoint = async () => {}) {
   setDuration(audio.md, Math.round(sound * scale(audio.md)));
   setDuration(audio.tk, ticks, true);
   setDuration(mvhd, Math.max(duration(video.tk, true), ticks));
-  return { patches, delay };
+  return { patches, delay, hasAudio: true };
 }
 // Remove only complete terminal AAC access units from the playback tables.
 // mdat stays in place: offsets of the interleaved video and retained audio never change.
@@ -565,6 +565,10 @@ function syncMotion(input, output, alignment) {
     ensure(!rate && !samples);
     return output;
   }
+  if (alignment.originalAudio) {
+    verifyFrameClock(a.video, b.video);
+    return output;
+  }
   measured(codec(b.audio) === 'mp4a', 'codec de áudio', 'AAC', codec(b.audio));
   measured(
     rate > 0 && Number.isInteger(samples) && samples >= 0 && samples <= rate / 2,
@@ -679,4 +683,166 @@ export async function restoreVideoDates(original, compressed, checkpoint = async
       return blob;
     },
   };
+}
+
+// Keep the original AAC sample descriptions, timing and edit list. Only the
+// chunk addresses change when the interleaved samples move to their own mdat.
+function audioChunks(audio, file, destination) {
+  const table = audio.table;
+  for (const name of ['stsc', 'stsz', 'stsd', 'stts'])
+    ensure(children(table).filter((x) => type(x) === name).length === 1, 'tabela AAC inválida: ' + name);
+  const offsets = children(table).filter((x) => ['stco', 'co64'].includes(type(x)));
+  ensure(
+    offsets.length === 1 && codec(audio) === 'mp4a' && view(get(table, 'stsd')).getUint32(12) === 1,
+    'faixa AAC incompatível',
+  );
+  const index = offsets[0],
+    wide = type(index) === 'co64',
+    step = wide ? 8 : 4,
+    v = view(index);
+  const sizes = get(table, 'stsz'),
+    sz = view(sizes),
+    fixed = sz.getUint32(12),
+    count = frames(audio);
+  const map = get(table, 'stsc'),
+    sc = view(map),
+    rows = sc.getUint32(12),
+    chunks = v.getUint32(12);
+  ensure(
+    count > 0 &&
+      count <= 10000 &&
+      sizes.length === 20 + (fixed ? 0 : 4 * count) &&
+      chunks > 0 &&
+      chunks <= count &&
+      index.length === 16 + step * chunks &&
+      rows > 0 &&
+      rows <= chunks &&
+      map.length === 16 + 12 * rows &&
+      sc.getUint32(16) === 1,
+    'índice AAC inválido',
+  );
+  const ranges = topBoxes(file).filter((x) => type(x) === 'mdat');
+  const parts = [];
+  let sample = 0,
+    lastEnd = 0;
+  for (let row = 0; row < rows; row++) {
+    const p = 16 + 12 * row,
+      first = sc.getUint32(p),
+      n = sc.getUint32(p + 4);
+    const next = row + 1 < rows ? sc.getUint32(p + 12) : chunks + 1;
+    ensure(first < next && next <= chunks + 1 && n > 0 && sc.getUint32(p + 8) === 1);
+    for (let i = first - 1; i < next - 1; i++) {
+      const at = 16 + step * i,
+        start = wide ? Number(v.getBigUint64(at)) : v.getUint32(at);
+      let end = start;
+      ensure(sample + n <= count);
+      for (let j = 0; j < n; j++) {
+        const length = fixed || sz.getUint32(20 + sample * 4);
+        ensure(length > 0);
+        end += length;
+        sample++;
+      }
+      ensure(
+        start >= lastEnd &&
+          ranges.some((x) => {
+            const base = x.byteOffset - file.byteOffset;
+            return start >= base + header(x) && end <= base + x.length;
+          }),
+        'bloco AAC fora da mídia',
+      );
+      parts.push(file.subarray(start, end));
+      if (destination !== undefined) {
+        if (wide) v.setBigUint64(at, BigInt(destination));
+        else v.setUint32(at, destination);
+        destination += end - start;
+      }
+      lastEnd = end;
+    }
+  }
+  ensure(sample === count, 'amostras AAC ausentes');
+  return parts;
+}
+
+export function restoreMotionMovie(original, encoded) {
+  function parse(file) {
+    ensure(file.length <= 32 * 1024 * 1024);
+    const entries = topBoxes(file);
+    const movies = entries.filter((x) => type(x) === 'moov');
+    ensure(
+      movies.length === 1 && !get(movies[0], 'mvex') && entries.every((x) => size32(x) !== 0),
+      'estrutura MP4 incompatível',
+    );
+    return movies[0];
+  }
+  const src = parse(original),
+    target = parse(encoded),
+    input = tracks(src),
+    output = tracks(target);
+  ensure(!output.audio, 'saída HEVC contém áudio inesperado');
+  const mvhd = get(target, 'mvhd'),
+    clock = scale(get(src, 'mvhd')),
+    hz = scale(mvhd);
+  let movie = target,
+    media,
+    packets;
+  if (input.audio) {
+    ensure(clock && hz && mvhd.length >= header(mvhd) + 100);
+    const track = input.audio.track.slice();
+    const sound = tracks(box('moov', [input.video.track, track])).audio;
+    packets = audioChunks(sound, original, encoded.length + 8);
+    media = box('mdat', packets);
+    // Keep the capture movie clock so AAC edit durations are exact. Convert
+    // only the new video track's movie-relative fields (never its sample times).
+    const video = output.video,
+      videoID = scale(video.tk);
+    ensure(videoID > 0 && videoID < 0xfffffffe);
+    view(sound.tk).setUint32(field(sound.tk), videoID + 1);
+    view(mvhd).setUint32(mvhd.length - 4, videoID + 2);
+    const ticks = Math.round((duration(video.tk, true) * clock) / hz);
+    duration(video.tk, true, ticks);
+    const edits = get(video.track, 'edts');
+    if (edits) {
+      const list = get(edits, 'elst'),
+        e = view(list);
+      ensure(e.getUint32(12) === 1 && list[8] <= 1 && e.getUint32(list.length - 4) === 65536);
+      const len = list[8] ? Number(e.getBigUint64(16)) : e.getUint32(16);
+      const converted = Math.round((len * clock) / hz);
+      ensure(converted > 0 && converted <= 0xffffffff);
+      if (list[8]) e.setBigUint64(16, BigInt(converted));
+      else e.setUint32(16, converted);
+    }
+    view(mvhd).setUint32(field(mvhd), clock);
+    duration(mvhd, false, Math.max(ticks, duration(sound.tk, true)));
+    movie = box('moov', [...children(target), sound.track]);
+  }
+  const revised = rebuild(src, movie, { motion: true, originalAudio: true });
+  // Retain video chunk offsets even for fast-start encoders.
+  target.set([102, 114, 101, 101], 4);
+  const out = new Uint8Array(encoded.length + (media?.length || 0) + revised.length);
+  out.set(encoded);
+  if (media) out.set(media, encoded.length);
+  out.set(revised, out.length - revised.length);
+  const result = tracks(parse(out));
+  if (input.audio) {
+    const copied = audioChunks(result.audio, out);
+    ensure(
+      copied.length === packets.length && packets.every((part, i) => same(part, copied[i])),
+      'conteúdo AAC divergente',
+    );
+    const before = audioTimeline(input.audio, clock),
+      after = audioTimeline(result.audio, clock);
+    ensure(before.delay === after.delay && before.seconds === after.seconds, 'sincronismo AAC divergente');
+  }
+  return out;
+}
+function topBoxes(file) {
+  const boxes = [];
+  for (let pos = 0; pos < file.length;) {
+    ensure(pos + 8 <= file.length && boxes.length < 128);
+    const part = file.subarray(pos);
+    const size = boxLength(part, part.length);
+    boxes.push(part.subarray(0, size));
+    pos += size;
+  }
+  return boxes;
 }

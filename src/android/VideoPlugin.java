@@ -122,7 +122,7 @@ public class VideoPlugin extends Plugin {
                 double mbps = call.getDouble("mbps", 12.0);
                 int audioKbps = call.getInt("audioKbps", 0);
                 boolean motion = call.getBoolean("motion", false);
-                boolean transcodeAudio = audioKbps != 0;
+                boolean transcodeAudio = !motion && audioKbps != 0;
                 if (transcodeAudio && !(audioKbps == 64 || audioKbps == 96 || audioKbps == 128
                         || audioKbps == 160 || audioKbps == 192 || audioKbps == 256))
                     throw new IllegalArgumentException("Taxa de áudio inválida");
@@ -165,6 +165,7 @@ public class VideoPlugin extends Plugin {
                     .setRequestedVideoEncoderSettings(settings).build();
                 output = File.createTempFile("cps_", ".mp4", getContext().getCacheDir());
                 EditedMediaItem item = new EditedMediaItem.Builder(MediaItem.fromUri(input))
+                    .setRemoveAudio(motion) // AAC original reinserido pelo montador das fotos Samsung.
                     .setEffects(new Effects(ImmutableList.of(),
                         ImmutableList.of(resize)))
                     .build();

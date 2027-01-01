@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { motionInputPlan, restoreVideoDates } from '../src/mp4Dates.js';
+import { restoreMotionMovie, motionInputPlan, restoreVideoDates } from '../src/mp4Dates.js';
 import {
   folderQuality,
   retryFiles,
@@ -101,6 +101,7 @@ function clip(
     codec = 'hvc1',
     soundDuration = 30720,
     videoTicks = 1000,
+    videoOnly = false,
     large = false,
   } = {},
 ) {
@@ -149,7 +150,11 @@ function clip(
   const sound = box('trak', tk(2, soundDuration + delay), edits, media('soun', 48000, samples, 1024, 'mp4a'));
   return Buffer.concat([
     box('ftyp', Buffer.from('mp42')),
-    box('moov', header('mvhd', 10000, 33100), ...(reverse ? [sound, video] : [video, sound])),
+    box(
+      'moov',
+      box('mvhd', header('mvhd', 10000, 33100).subarray(8), Buffer.alloc(80)),
+      ...(videoOnly ? [video] : reverse ? [sound, video] : [video, sound]),
+    ),
     box('mdat', Buffer.from('preserve')),
   ]);
 }
@@ -225,3 +230,33 @@ for (const [delay, blocks, n, duration] of [
   await assert.rejects(repair({}, { videoTicks: 1004 }), /instante do quadro/);
 }
 console.log('AAC Samsung: 3, 8 e 12 blocos, proteção contra som, deriva e PCM incompleto OK');
+
+// Real sample tables with four interleaved chunks, arbitrary packet contents
+// and both widths of chunk offsets. The temporary encoder emits video only.
+for (const large of [false, true]) {
+  const video = () => new Uint8Array(clip(0, { videoOnly: true }));
+  const name = large ? 'co64' : 'stco';
+  const source = Buffer.concat([
+    clip(1575, { large, wide: large, reverse: true }).subarray(0, -16),
+    box('mdat', Buffer.from(Array.from({ length: 180 }, (_, i) => i))),
+  ]);
+  const offsets = source.indexOf(name) + 12,
+    start = source.indexOf('mdat') + 4;
+  const packets = [];
+  for (const [i, n] of [47, 47, 47, 3].entries()) {
+    const at = start + i * 50;
+    if (large) source.writeBigUInt64BE(BigInt(at), offsets + 8 * i);
+    else source.writeUInt32BE(at, offsets + 4 * i);
+    packets.push(source.subarray(at, at + n));
+  }
+  const original = new Uint8Array(source);
+  const result = Buffer.from(restoreMotionMovie(original, video()));
+  assert.deepEqual(Buffer.from(original), source);
+  assert(result.includes(Buffer.concat(packets)));
+  assert.equal((await motionInputPlan(new Blob([result]))).delay, 0.1575);
+  assert.throws(() => restoreMotionMovie(original, new Uint8Array(source)), /inesperado/);
+  original.fill(0, offsets, offsets + (large ? 8 : 4));
+  assert.throws(() => restoreMotionMovie(original, video()), /fora da mídia/);
+  assert(!Buffer.from(restoreMotionMovie(video(), video())).includes('soun'));
+}
+console.log('Fotos em movimento com AAC original, tempos, stco/co64, sem áudio e offsets inválidos OK');

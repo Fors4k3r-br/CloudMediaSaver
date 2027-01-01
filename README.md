@@ -8,7 +8,7 @@ Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
 ## Áudio das fotos em movimento Samsung
 
-Quando o AAC comprimido fica mais longo que o original, o aplicativo verifica o fim do áudio em todos os canais. Só retira da reprodução blocos finais cuja duração e silêncio tenham sido confirmados. O histórico mostra quantos blocos foram corrigidos. Se houver som no trecho excedente ou dúvida sobre o sincronismo, o backup preserva o original. Na nova tentativa, a cópia já enviada fica intacta se a validação falhar.
+Os quatro perfis comprimem a imagem e o vídeo. O aplicativo copia os blocos AAC sem recodificação e preserva o início e a duração da gravação. Se a validação falhar, o backup envia o original. Em uma nova tentativa, mantém a cópia já enviada.
 
 ## Validação e publicação
 
@@ -20,7 +20,7 @@ No **Histórico → Detalhes**, use **Tentar comprimir novamente** na execução
 
 A confirmação autoriza substituir no OneDrive somente os originais correspondentes por cópias menores com movimento. A tentativa manual roda em segundo plano. Ela confere o registro local, o hash do arquivo do celular, o identificador e a versão remota, além do hash remoto quando disponível. A substituição usa a versão confirmada como condição na criação da sessão de envio. Alterações de arquivo, perfil ou destino podem impedir a tentativa. O original no celular é mantido. Uma nova falha de conversão não reenvia o mesmo original. Os backups normais continuam usando o índice.
 
-Na cópia temporária para o codificador, o app remove a espera inicial da faixa de áudio Samsung, sem mudar a posição dos dados de mídia. Após medir o atraso do AAC, restaura a espera da gravação. O histórico registra a etapa e os valores esperados e encontrados nas divergências de duração, quantidade de quadros e outros testes de integridade. A proteção continua ativa se a estrutura não for reconhecida.
+O histórico indica se o áudio foi preservado ou se o clipe já estava sem áudio. Se o app não conseguir validar o sincronismo, o histórico indica a etapa da falha.
 
 O resumo separa fotos comprimidas com movimento, originais mantidos por segurança, erros de envio ou leitura e espaço economizado. A economia é a diferença entre o tamanho local e o enviado. Uma cópia já existente que não foi reenviada não soma nova economia.
 
@@ -30,12 +30,12 @@ Em **Menu → Sincronização e conflitos → Fotos com movimento, HDR e retrato
 
 | Perfil | JPEG | Vídeo HEVC até | Taxa alvo | Áudio AAC |
 |---|---:|---:|---:|---:|
-| Alta qualidade | 95% | 1080p | 7 Mbps | 128 kbps |
-| Equilibrado | 90% | 1080p | 4 Mbps | 96 kbps |
-| Otimizado | 88% | 720p | 2,5 Mbps | 96 kbps |
-| Econômico | 85% | 720p | 1,5 Mbps | 64 kbps |
+| Alta qualidade | 95% | 1080p | 7 Mbps | Original |
+| Equilibrado | 90% | 1080p | 4 Mbps | Original |
+| Otimizado | 88% | 720p | 2,5 Mbps | Original |
+| Econômico | 85% | 720p | 1,5 Mbps | Original |
 
-A imagem mantém suas dimensões. Se o JPEG ficar maior, a imagem original é reutilizada. O Android codifica o vídeo e o áudio com Media3. As taxas reais dependem do aparelho. A rotina confere as faixas, a duração, a quantidade de quadros e o alinhamento do áudio antes de reconstruir o XMP e o índice Samsung SEF. O histórico indica a decisão.
+A imagem mantém suas dimensões. Se o JPEG ficar maior, a imagem original é reutilizada. O Android usa Media3 para codificar o vídeo da foto em movimento. As taxas reais dependem do aparelho. A rotina confere as faixas, a duração, a quantidade de quadros e o alinhamento do áudio antes de reconstruir o XMP e o índice Samsung SEF. O histórico indica a decisão.
 
 O suporte inicial cobre JPEG Samsung de até 26 MP com um clipe MP4 de até 32 MiB na estrutura reconhecida. Fotos especiais incompatíveis, ausência de suporte ao codec, sincronismo inconclusivo e falhas de reconstrução levam ao envio do original. Nesta opção o original de uma foto especial permanece no celular mesmo em pastas com **Enviar e excluir**. As regras de conflito com cópias existentes continuam valendo.
 

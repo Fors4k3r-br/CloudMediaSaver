@@ -20,10 +20,10 @@ for (const original of [true, false]) {
 assert.deepEqual(
   Object.values(motionProfiles).map((p) => [p.jpeg, p.height, p.mbps, p.audioKbps]),
   [
-    [95, 1080, 7, 128],
-    [90, 1080, 4, 96],
-    [88, 720, 2.5, 96],
-    [85, 720, 1.5, 64],
+    [95, 1080, 7, 0],
+    [90, 1080, 4, 0],
+    [88, 720, 2.5, 0],
+    [85, 720, 1.5, 0],
   ],
 );
 const prior = {
@@ -51,7 +51,7 @@ function segment(tag, body) {
   h.writeUInt16BE(b.length + 2, 2);
   return Buffer.concat([h, b]);
 }
-// A video-only container reaches the mock encoder and its simulated audio failure.
+// A video-only container reaches the mock encoder and a simulated invalid MP4.
 function atom(name, ...parts) {
   const payload = Buffer.concat(parts),
     size = Buffer.alloc(4);
@@ -118,16 +118,28 @@ const file = new Blob([data]);
 const removed = [];
 const mock = {
   motionInput: async () => ({ uri: 'temp' }),
-  compress: async () => ({ uri: 'out', size: 10 }),
+  compress: async ({ motion, audioKbps }) => {
+    assert.equal(motion, true);
+    assert.equal(audioKbps, 0);
+    return { uri: 'out', size: 10 };
+  },
   audioDelay: async () => {
     throw Error('Sincronismo inconclusivo');
   },
   remove: async ({ uri }) => removed.push(uri),
 };
 for (const id of Object.keys(motionProfiles)) {
-  const result = await compressMotion(file, data, 'in', id, mock, null, async () => {});
+  const result = await compressMotion(
+    file,
+    data,
+    'in',
+    id,
+    mock,
+    () => new Blob([new Uint8Array(10)]),
+    async () => {},
+  );
   assert.equal(result.blob, file);
-  assert.match(result.reason, /Sincronismo/);
+  assert.match(result.reason, /Validação MP4/);
   assert.deepEqual(removed.splice(0), ['temp', 'out']);
 }
 assert.equal((await compressMotion(file, wrong, 'in', 'economy', mock, null, async () => {})).blob, file);
@@ -137,4 +149,4 @@ await assert.rejects(
   }),
   /Cancelado/,
 );
-console.log('Movimento Samsung, perfis, proteção do original, falha de áudio e limpeza OK');
+console.log('Movimento Samsung, perfis, proteção do original, falha de validação MP4 e limpeza OK');

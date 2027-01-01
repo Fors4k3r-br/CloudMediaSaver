@@ -1,10 +1,10 @@
-import { motionInputPlan, restoreVideoDates } from './mp4Dates.js';
+import { motionInputPlan, restoreMotionMovie } from './mp4Dates.js';
 
 export const motionProfiles = {
-  high: { label: 'Alta qualidade', jpeg: 95, height: 1080, mbps: 7, audioKbps: 128 },
-  balanced: { label: 'Equilibrado', jpeg: 90, height: 1080, mbps: 4, audioKbps: 96 },
-  optimized: { label: 'Otimizado', jpeg: 88, height: 720, mbps: 2.5, audioKbps: 96 },
-  economy: { label: 'Econômico', jpeg: 85, height: 720, mbps: 1.5, audioKbps: 64 },
+  high: { label: 'Alta qualidade', jpeg: 95, height: 1080, mbps: 7, audioKbps: 0 },
+  balanced: { label: 'Equilibrado', jpeg: 90, height: 1080, mbps: 4, audioKbps: 0 },
+  optimized: { label: 'Otimizado', jpeg: 88, height: 720, mbps: 2.5, audioKbps: 0 },
+  economy: { label: 'Econômico', jpeg: 85, height: 720, mbps: 1.5, audioKbps: 0 },
 };
 export const motionProfile = (prefs) =>
   Object.hasOwn(motionProfiles, prefs.motionProfile) ? prefs.motionProfile : 'balanced';
@@ -169,38 +169,32 @@ export async function compressMotion(file, data, uri, id, video, source, checkpo
     const original = file.slice(offset, end);
     phase = 'Preparação MP4';
     retryable = true;
-    const { patches, delay } = await motionInputPlan(original, checkpoint);
+    const { delay, hasAudio } = await motionInputPlan(original, checkpoint, true);
     trace = 'Início do áudio ' + (delay * 1000).toFixed(2) + ' ms';
     const hash = await crypto.subtle.digest('SHA-256', data.subarray(offset, end));
     const digest = btoa(String.fromCharCode(...new Uint8Array(hash)));
-    input = await video.motionInput({ uri, offset, length: end - offset, digest, patches });
+    input = await video.motionInput({ uri, offset, length: end - offset, digest, patches: [] });
     await checkpoint();
     phase = 'Codificação HEVC';
     output = await video.compress({ uri: input.uri, ...target, motion: true });
     if (!output.uri || !output.size || output.size >= original.size)
       return { blob: file, reason: 'Original • vídeo já compacto' };
     await checkpoint();
-    phase = 'Sincronismo AAC';
-    const alignment = await video.audioDelay({ uri: input.uri, converted: output.uri, motion: true });
-    trace = alignment.rate
-      ? trace + ' • compensação AAC ' + ((alignment.samples * 1000) / alignment.rate).toFixed(2) + ' ms'
-      : 'Sem áudio na origem';
     phase = 'Validação MP4';
-    const fixed = await restoreVideoDates(original, source(output.uri, output.size), checkpoint, {
-      ...alignment,
-      motion: true,
-    });
-    if (fixed.trimmedBlocks) {
-      const removed = ((fixed.trimmedBlocks * 1024000) / alignment.rate).toFixed(2).replace('.', ',');
-      trace += ' • ' + fixed.trimmedBlocks + ' blocos AAC silenciosos removidos (' + removed + ' ms)';
-    }
-    const chunks = [];
-    for (let i = 0; i < fixed.size; i += 524288) {
+    if (output.size > 32 * 1024 * 1024) throw Error('Vídeo temporário grande demais');
+    const converted = source(output.uri, output.size);
+    const encoded = new Uint8Array(output.size);
+    for (let i = 0; i < encoded.length; i += 524288) {
       await checkpoint();
-      chunks.push(await fixed.slice(i, Math.min(i + 524288, fixed.size)));
+      const end = Math.min(i + 524288, encoded.length);
+      const part = await converted.slice(i, end);
+      if (part.size !== end - i) throw Error('Vídeo temporário incompleto');
+      encoded.set(new Uint8Array(await part.arrayBuffer()), i);
     }
+    const fixed = restoreMotionMovie(data.subarray(offset, end), encoded);
+    trace = hasAudio ? 'Áudio original preservado • ' + trace : 'Sem áudio na origem';
     phase = 'Reconstrução JPEG e SEF';
-    const result = await assembleMotion(data, photo, new Blob(chunks), target.jpeg);
+    const result = await assembleMotion(data, photo, new Blob([fixed]), target.jpeg);
     if (result.size >= file.size) return { blob: file, reason: 'Original • sem economia de espaço' };
     const preview = await createImageBitmap(result);
     preview.close();

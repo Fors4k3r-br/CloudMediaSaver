@@ -1,8 +1,12 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.30';
-export const APP_BUILD = 34;
+export const APP_VERSION = '0.4.31';
+export const APP_BUILD = 35;
 
 export const CHANGELOG = [
+  {version:'0.4.31',build:35,date:'2027-01-01',changes:[
+    'Os quatro perfis de fotos em movimento mantêm a faixa AAC original, com os mesmos blocos e tempos da câmera.',
+    'Configurações e histórico indicam a preservação do áudio. As opções de vídeos avulsos continuam independentes.'
+  ]},
   {version:'0.4.30',build:34,date:'2027-01-01',changes:[
     'Fotos em movimento Samsung com verificação do silêncio no fim do AAC em todos os canais e correção dos blocos excedentes confirmados.',
     'Histórico com quantidade de blocos corrigidos. O original é enviado quando o sincronismo ou o silêncio não puderem ser confirmados.',

@@ -1057,9 +1057,7 @@ function updateMotionFields() {
     q.height +
     'p • ' +
     q.mbps.toLocaleString('pt-BR') +
-    ' Mbps • AAC ' +
-    q.audioKbps +
-    ' kbps';
+    ' Mbps • Áudio original';
 }
 $('special').onchange = $('motionProfile').onchange = updateMotionFields;
 $('saveRules').onclick = async () => {
