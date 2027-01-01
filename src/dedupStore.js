@@ -11,7 +11,10 @@ export class DedupStore {
 
   /** SHA-256 em hexadecimal de um Blob/File (lê o arquivo inteiro na memória). */
   static async computeHash(blob) {
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+    const digest = await globalThis.crypto.subtle.digest(
+      'SHA-256',
+      blob instanceof Uint8Array ? blob : await blob.arrayBuffer(),
+    );
     return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
   }
 

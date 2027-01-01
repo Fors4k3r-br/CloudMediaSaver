@@ -126,7 +126,7 @@ final class BackupRuntime {
     private void dispatch(String method,JSObject args,Call call){
         if(closed)return;
         try{
-            if(run.cancelled&&!"remove".equals(method)&&!"finishReadFile".equals(method)&&!"journalFinish".equals(method)&&!"saveTransfer".equals(method)){
+            if(run.cancelled&&!"store".equals(method)&&!"remove".equals(method)&&!"finishReadFile".equals(method)&&!"journalFinish".equals(method)&&!"saveTransfer".equals(method)){
                 call.reject("Cancelado");return;
             }
             switch(method){
@@ -144,6 +144,10 @@ final class BackupRuntime {
                     else files.deleteUri(call);
                     break;
                 case "saveTransfer":journal.saveTransfer(call);break;
+                case "store":journal.store(call);break;
+                case "token":journal.token(call);break;
+                case "catalog":journal.catalog(call);break;
+                case "thumbnail":journal.thumbnail(call);break;
                 case "stage":journal.stage(call);break;
                 case "journalFinish":journal.finish(call);break;
                 case "compress":video.compress(call);break;

@@ -45,7 +45,11 @@ export async function identical(blob, item, checkpoint) {
 export async function stageJobs(journal, account, jobs) {
   for (let i = 0; i < jobs.length; i += 128) {
     const batch = jobs.slice(i, i + 128);
-    const { rows } = await journal.stage({ account, keys: batch.map((j) => j.signature) });
+    const { rows } = await journal.stage({
+      account,
+      keys: batch.map((j) => j.signature),
+      cached: batch.map((j) => !!j.cached),
+    });
     batch.forEach((j, n) => {
       j.resume = rows[n].resume === true;
       if (rows[n].upload) j.upload = JSON.parse(rows[n].upload);

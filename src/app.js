@@ -1,3 +1,5 @@
+import { BackupStorage, HISTORY, boundedHistory } from './storage.js';
+import { specialPhoto, specialMode, deletionPlan, removeVerified } from './protection.js';
 import { sameTarget } from './providers/resume.js';
 import { background, rpc, workerSaf, workerPlugin } from './workerBridge.js';
 import { scheduleDefaults, policy, insideWindow, enabledPairs } from './schedule.js';
@@ -17,6 +19,7 @@ import { readSafFile, setKeepScreenOn } from './platform/fileAccess.js';
 import {
   onedriveProvider as drive,
   listAccounts,
+  secureAccounts,
   updateAccount,
   removeAccount,
 } from './providers/onedriveProvider.js';
@@ -27,7 +30,10 @@ const scheduler = background
     ? registerPlugin('BackupScheduler')
     : null;
 const journal = background
-  ? { ...workerPlugin(['stage', 'saveTransfer']), finish: (args) => rpc('journalFinish', args) }
+  ? {
+      ...workerPlugin(['stage', 'saveTransfer', 'store', 'token', 'catalog', 'thumbnail']),
+      finish: (args) => rpc('journalFinish', args),
+    }
   : Capacitor.isNativePlatform()
     ? registerPlugin('BackupJournal')
     : null;
@@ -245,23 +251,19 @@ const UPLOAD_DELETE = 'upload-delete';
 let cancelled = false,
   total;
 
-const HISTORY = 'cloudMediaSaver_runs_v1';
-const history = () => JSON.parse(localStorage.getItem(HISTORY)) || [];
-function persist() {
+const storage = journal ? new BackupStorage(journal, localStorage) : localStorage;
+const history = () => JSON.parse(storage.getItem(HISTORY)) || [];
+async function persist(final = false) {
   if (!current) return;
-  const runs = [current, ...history().filter((r) => r.start !== current.start)].slice(0, 50);
   try {
-    localStorage.setItem(HISTORY, JSON.stringify(runs));
+    const runs = boundedHistory([current, ...history().filter((r) => r.start !== current.start)]);
+    storage.setItem(HISTORY, JSON.stringify(runs));
+    if (journal) await storage.flush(final ? undefined : HISTORY);
+    return true;
   } catch {
-    // Sem espaço: descarta miniaturas antigas antes de desistir.
-    try {
-      localStorage.setItem(
-        HISTORY,
-        JSON.stringify(runs, (k, v) => (k === 'thumb' ? undefined : v)),
-      );
-    } catch {
-      /* o histórico não interrompe a sincronização */
-    }
+    current.attention = true;
+    log('Não foi possível gravar o histórico ou índice. Confira o espaço disponível.');
+    return false;
   }
 }
 const when = (t) => (t ? new Date(t).toLocaleString('pt-BR') : '—');
@@ -492,6 +494,8 @@ function accountOptions(a) {
     close(() => {
       if (confirm('Remover esta conta do app?')) {
         journal?.clear({ account: a.id }).catch(() => alert('Não foi possível limpar a fila local.'));
+        storage.removeItem('cmsChanges1:' + a.id);
+        if (journal) storage.flush('cmsChanges1:' + a.id).catch(failed);
         removeAccount(a.id);
         renderAccounts();
       }
@@ -591,16 +595,32 @@ function invalidate() {
   selected.clear();
   limit = 90;
 }
-async function list(pair) {
-  const { files } = await saf.listFiles({ treeUri: pair.uri, recursive: pair.includeSubdirectories });
+const catalogKey = (pair) => JSON.stringify([pair.uri, !!pair.includeSubdirectories]);
+async function list(pair, cached = false) {
+  const folder = catalogKey(pair);
+  const { files } = cached
+    ? await journal.catalog({ folder })
+    : await saf.listFiles({ treeUri: pair.uri, recursive: pair.includeSubdirectories });
+  if (!cached && journal)
+    await journal
+      .catalog({ folder, files })
+      .catch(() => log('Não foi possível atualizar o catálogo de ' + pair.name));
+
   return files.filter(
     (f) => /^(image|video)\//.test(f.mimeType) && folders.shouldProcessEntry(pair, f.relativePath),
   );
 }
 const isVideo = (f) => f.mimeType?.startsWith('video/') || /\.(mp4|mov|m4v|3gp|mkv|webm|avi)$/i.test(f.name);
-async function thumbnailUri(uri, size = 280) {
+async function thumbnailUri(uri, size = 280, version) {
   try {
-    return 'data:image/jpeg;base64,' + (await saf.preview({ uri, size })).base64;
+    const key = version && journal && size <= 280 ? JSON.stringify([uri, version, size]) : null;
+    if (key) {
+      const saved = await journal.thumbnail({ key }).catch(() => null);
+      if (saved?.value) return saved.value;
+    }
+    const value = 'data:image/jpeg;base64,' + (await saf.preview({ uri, size })).base64;
+    if (key && value.length <= 131072) await journal.thumbnail({ key, value }).catch(() => {});
+    return value;
   } catch {
     return '';
   }
@@ -610,7 +630,7 @@ const observer = new IntersectionObserver((entries) => {
     if (e.isIntersecting) {
       const t = e.target;
       observer.unobserve(t);
-      thumbnailUri(t.dataset.uri).then((src) => {
+      thumbnailUri(t.dataset.uri, 280, t.dataset.version).then((src) => {
         if (src && t.isConnected)
           t.replaceChildren(el('img', { src, alt: '' }), ...(t.dataset.movie ? [icon('play')] : []));
       });
@@ -623,6 +643,7 @@ function tile(f, click, small = false) {
   if (f.thumb) t.append(el('img', { src: f.thumb, alt: '' }));
   else if (f.uri) {
     t.dataset.uri = f.uri;
+    if (f.lastModified && f.size) t.dataset.version = f.lastModified + '-' + f.size;
     observer.observe(t);
   }
   if (isVideo(f)) {
@@ -675,7 +696,7 @@ async function galleryDetails(f, container) {
   const groups = await Promise.all(
     f.targets.map(async ({ pair, relativePath }) => {
       try {
-        return { pair, records: await lookupDetails(pair, { ...f, relativePath }, journal) };
+        return { pair, records: await lookupDetails(pair, { ...f, relativePath }, journal, storage) };
       } catch {
         return { pair, records: [], failed: true };
       }
@@ -756,31 +777,62 @@ async function gallery() {
     );
     return;
   }
-  if (!items) {
-    $('source').textContent = 'Lendo pastas…';
-    const request = (loading ??= Promise.allSettled(
-      folders.folders.map(async (pair) => ({ pair, files: await list(pair) })),
-    ));
-    const results = await request;
-    if (request !== loading) return;
+  if (items) paintGallery();
+  if (loading) return;
+  const request = (loading = {}),
+    parts = new Map(),
+    errors = [];
+  if (!items) $('source').textContent = 'Lendo pastas…';
+  const publish = () => {
+    if (loading !== request) return;
     const grouped = new Map();
-    for (const result of results) {
-      if (result.status !== 'fulfilled') continue;
-      const { pair, files } = result.value;
+    for (const [pair, files] of parts) {
       for (const f of files) {
         if (!grouped.has(f.uri)) grouped.set(f.uri, { ...f, targets: [] });
         grouped.get(f.uri).targets.push({ pair, relativePath: f.relativePath });
       }
     }
     items = [...grouped.values()].sort((a, b) => b.lastModified - a.lastModified);
-    $('source').textContent = results.some((r) => r.status === 'rejected')
-      ? 'Não foi possível ler todas as pastas.'
-      : 'Pastas locais • por data de modificação';
+    $('source').textContent =
+      [...parts].map(([p, f]) => p.name + ' (' + f.length + ')').join(' • ') +
+      (errors.length ? ' • Falha ao atualizar ' + errors.join(', ') : '');
+    if (active === 'photos') paintGallery();
+  };
+  const pairs = folders.folders.slice();
+  if (journal) {
+    await Promise.all(
+      pairs.map(async (pair) => {
+        try {
+          const files = await list(pair, true);
+          if (files.length) parts.set(pair, files);
+        } catch {}
+      }),
+    );
+    if (parts.size) publish();
   }
-  if (active === 'photos') paintGallery();
+  for (const pair of pairs) {
+    if (loading !== request) return;
+    try {
+      const fresh = await list(pair),
+        old = parts.get(pair);
+      if (
+        old &&
+        old.length === fresh.length &&
+        fresh.every((file, i) =>
+          ['uri', 'size', 'lastModified', 'relativePath', 'mimeType'].every((k) => file[k] === old[i][k]),
+        )
+      )
+        continue;
+      parts.set(pair, fresh);
+    } catch {
+      errors.push(pair.name);
+    }
+    publish();
+  }
+  if (loading === request) loading = null;
 }
-function paintGallery() {
-  observer.disconnect();
+function paintGallery(append = false) {
+  if (!append) observer.disconnect();
   const term = $('query').value.toLocaleLowerCase();
   const filtered = (items || []).filter((f) => f.relativePath.toLocaleLowerCase().includes(term));
   const groups = new Map();
@@ -792,8 +844,10 @@ function paintGallery() {
     if (!groups.has(day)) groups.set(day, []);
     groups.get(day).push(f);
   }
-  $('photos').replaceChildren();
+  if (!append) $('photos').replaceChildren();
   $('more').hidden = filtered.length <= limit;
+  scrollObserver.disconnect();
+  if (!$('more').hidden) scrollObserver.observe($('more'));
   $('selection').hidden = !selecting;
   $('selection').textContent =
     selected.size +
@@ -801,7 +855,15 @@ function paintGallery() {
     mb((items || []).reduce((s, f) => s + (selected.has(f.uri) ? f.size : 0), 0));
   if (!filtered.length)
     $('photos').append(empty('image', 'Nenhum resultado', 'Confira as pastas e os filtros.'));
+  let previous = append ? $('photos').querySelectorAll('.tile').length : 0;
   for (const [day, files] of groups) {
+    if (previous >= files.length) {
+      previous -= files.length;
+      continue;
+    }
+    // Only the last, partially rendered date group needs a new selection handler.
+    const offset = previous;
+    previous = 0;
     const group = button('', () => {
       selecting = true;
       const all = files.every((f) => selected.has(f.uri));
@@ -811,8 +873,8 @@ function paintGallery() {
     group.ariaLabel = 'Selecionar grupo visível';
     group.append(icon('check'));
     group.style.opacity = files.every((f) => selected.has(f.uri)) ? '1' : '.45';
-    const grid = el('div', { className: 'grid' });
-    for (const f of files) {
+    const grid = offset ? $('photos').lastElementChild : el('div', { className: 'grid' });
+    for (const f of files.slice(offset)) {
       const t = tile(f, () => {
         if (!selecting) return inspect(f);
         selected.has(f.uri) ? selected.delete(f.uri) : selected.add(f.uri);
@@ -821,21 +883,25 @@ function paintGallery() {
       t.classList.toggle('selected', selected.has(f.uri));
       grid.append(t);
     }
-    $('photos').append(
-      row(
-        el('h2', {
-          textContent: day === date(Date.now()) ? 'Hoje' : day === date(yesterday) ? 'Ontem' : day,
-        }),
-        group,
-      ),
-      grid,
+    const header = row(
+      el('h2', {
+        textContent: day === date(Date.now()) ? 'Hoje' : day === date(yesterday) ? 'Ontem' : day,
+      }),
+      group,
     );
+    if (offset) grid.previousElementSibling.replaceWith(header);
+    else $('photos').append(header, grid);
   }
 }
-$('more').onclick = () => {
-  limit += 90;
-  paintGallery();
-};
+const scrollObserver = new IntersectionObserver(
+  (entries) => {
+    if (active === 'photos' && entries.some((e) => e.isIntersecting) && !$('more').hidden) {
+      limit += 90;
+      paintGallery(true);
+    }
+  },
+  { root: $('main'), rootMargin: '300px' },
+);
 $('refresh').onclick = () => {
   invalidate();
   gallery();
@@ -843,19 +909,19 @@ $('refresh').onclick = () => {
 $('select').onclick = () => {
   selecting = !selecting;
   selected.clear();
-  gallery();
+  paintGallery();
 };
 $('search').onclick = () => {
   const q = $('query');
   q.hidden = !q.hidden;
   if (q.hidden) {
     q.value = '';
-    gallery();
+    paintGallery();
   } else q.focus();
 };
 $('query').oninput = () => {
   limit = 90;
-  gallery();
+  paintGallery();
 };
 
 const prefs = { ...policyDefaults, ...scheduleDefaults, ...JSON.parse(localStorage.cmsPolicies || '{}') };
@@ -917,6 +983,8 @@ $('backupOptions').onclick = () => {
   $('notifyEnd').checked = prefs.notifyEnd;
   $('scheduleNetwork').value = prefs.network;
   $('autoMode').checked = prefs.auto;
+  $('special').value = specialMode(prefs);
+  $('deleteCompressed').checked = prefs.deleteCompressed === true;
   $('fastMode').checked = prefs.fast;
   $('ruleManual').value = prefs.manual;
   $('ruleAutomatic').value = prefs.automatic;
@@ -938,7 +1006,25 @@ $('saveRules').onclick = async () => {
     automatic: $('ruleAutomatic').value,
     auto: $('autoMode').checked,
     fast: $('fastMode').checked,
+    special: $('special').value,
+    deleteCompressed: $('deleteCompressed').checked,
   };
+  if (
+    next.special === 'loss' &&
+    specialMode(prefs) !== 'loss' &&
+    !confirm(
+      'Em pastas com “Enviar e excluir”, o original será apagado após verificar a cópia. Movimento, HDR, profundidade do retrato, metadados e resolução podem ser perdidos definitivamente. Permitir a exclusão?',
+    )
+  )
+    return;
+  if (
+    next.deleteCompressed &&
+    prefs.deleteCompressed !== true &&
+    !confirm(
+      'Em pastas com “Enviar e excluir”, restará apenas a cópia comprimida das demais fotos e vídeos. Resolução, detalhes, metadados e qualidade de áudio podem ser perdidos definitivamente. Permitir a exclusão?',
+    )
+  )
+    return;
   if (
     ['manual', 'automatic'].some((k) => ['best', 'replace'].includes(next[k]) && next[k] !== prefs[k]) &&
     !confirm('Essas regras podem substituir arquivos no OneDrive sem nova confirmação. Salvar?')
@@ -1032,8 +1118,7 @@ function scheduleAutomatic() {
     }
   }, prefs.minutes * 60000);
 }
-document.addEventListener('visibilitychange', scheduleAutomatic);
-scheduleAutomatic();
+
 function removePair(pair) {
   if (
     current ||
@@ -1315,7 +1400,7 @@ $('save').onclick = () => {
   if (
     draft.method === UPLOAD_DELETE &&
     !confirm(
-      'Os arquivos serão APAGADOS do celular após o envio. Com economia de espaço, restará só a versão reduzida. Continuar?',
+      'Após verificar o hash no OneDrive, os originais poderão ser apagados do celular conforme as opções de proteção. Continuar?',
     )
   )
     return;
@@ -1330,13 +1415,14 @@ const connected = (ok) => {
   if (ok) show('accounts');
 };
 const failed = (error) => alert(error.message);
-const redirect = (url) => drive.handleRedirect(url).then(connected, failed);
+const redirect = (url) => ready.then(() => drive.handleRedirect(url)).then(connected, failed);
 if (!background) App.addListener('appUrlOpen', (event) => redirect(event.url)).catch(() => {});
 // Se o Android fechou o app durante o login, o retorno chega na abertura.
 if (!background)
   App.getLaunchUrl()
     .then((launch) => launch?.url && redirect(launch.url))
     .catch(() => {});
+
 function login() {
   if (!CLIENT_ID) return alert('APK gerado sem o ID do aplicativo Microsoft.');
   drive.authenticate(CLIENT_ID).catch(failed);
@@ -1344,18 +1430,74 @@ function login() {
 $('login').onclick = login;
 video.addListener('progress', (e) => step({ stage: `Comprimindo vídeo: ${e.percent}%` })).catch(() => {});
 function identicalPayloadProof(item, session) {
-  // The final response is recorded before the receipt. Never delete local files on this recovery path.
+  // This proof recovers the upload only. A separate fresh hash is mandatory before deletion.
   const hashes = item.file?.hashes;
   if (hashes?.sha256Hash) return hashes.sha256Hash.toLowerCase() === session.fingerprint;
   if (hashes?.sha1Hash) return hashes.sha1Hash.toLowerCase() === session.sha1;
   return !!session.fingerprint;
 }
+function backupKey(pair, info, profile) {
+  const key = stamp(pair, info, profile);
+  // Prior JPEG receipts do not establish that auxiliary content survived.
+  return info.mimeType === 'image/jpeg' && profile.photo !== 'original'
+    ? key + '|protected-' + (specialMode(prefs) === 'original' ? 'original' : 'compress')
+    : key;
+}
+async function settle(pair, info, signature, record, entry) {
+  if (!record.pendingDelete) return;
+  const finish = () =>
+    journal.finish({ account: pair.accountId, key: signature, receipt: JSON.stringify(record) });
+  const result = await removeVerified(record, info, {
+    lookup: (id) => drive.itemById(pair.accountId, id),
+    checkpoint,
+    settings: () => {
+      const manager = new FolderManager(),
+        fresh = manager.folders.find((f) => f.id === pair.id);
+      const valid =
+        fresh &&
+        fresh.uri === pair.uri &&
+        manager.shouldProcessEntry(fresh, info.relativePath) &&
+        variant(quality(fresh), info.mimeType) === variant(quality(pair), info.mimeType);
+      return { pair: valid ? fresh : null, prefs: JSON.parse(localStorage.cmsPolicies || '{}') };
+    },
+    remove: (args) => saf.deleteUri(args),
+  });
+  if (result === 'deleted') total.deleted++;
+  entry.reason +=
+    ' • ' +
+    {
+      deleted: 'Original excluído após verificar o hash',
+      unverified: 'Original mantido • hash ausente ou divergente',
+      stale: 'Original mantido • cópia remota ausente ou alterada',
+      changed: 'Original mantido • dados locais não conferem',
+      blocked: 'Original mantido • configuração atual',
+    }[result];
+  if (result !== 'unverified') {
+    delete record.pendingDelete;
+    await finish();
+  }
+  if (result === 'deleted' && current.files.length % 25 === 0) await persist();
+}
 async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   const profile = quality(pair);
   await checkpoint();
-  const signature = stamp(pair, info, profile);
+  const signature = backupKey(pair, info, profile);
   const cacheable = info.size > 0 && info.lastModified > 0;
-  if (cacheable && index.matches(signature, rule)) return total.skipped++;
+  if (job.record?.pendingDelete) {
+    const record = job.record;
+    const entry = {
+      name: info.relativePath,
+      before: info.size,
+      after: record.size,
+      details: record,
+      pairId: pair.id,
+      reason: 'Revisão da exclusão pendente',
+    };
+    current.files.push(entry);
+    await settle(pair, info, signature, record, entry);
+    return total.skipped++;
+  }
+  if (cacheable && index.matches(signature, rule) && !job.upload) return total.skipped++;
   const isVideo = info.mimeType.startsWith('video/');
   let transfer = cacheable ? job.upload : null;
   let retainTemp = !!transfer?.temp;
@@ -1375,7 +1517,9 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     file;
   const mp4 = path.replace(/\.[^./]+$/, '') + '.mp4';
   const entry = isVideo ? { name: `${info.uri}|${info.lastModified}`, size: info.size } : null;
-  let key = entry;
+  let key = entry,
+    bytes,
+    special = false;
   const tilePreview = el('div', { className: 'thumb' }, icon(isVideo ? 'video' : 'image'));
   $('preview').replaceChildren(tilePreview);
   const thumb = (background ? Promise.resolve('') : thumbnailUri(info.uri, 144)).then((src) => {
@@ -1390,11 +1534,17 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       type: info.mimeType,
       lastModified: info.lastModified,
     });
-    key = { name: file.name, size: file.size, hash: await DedupStore.computeHash(file) };
+    if (info.lastModified > 0 && file.lastModified !== info.lastModified)
+      throw new Error('Arquivo alterado durante a leitura. Original mantido.');
+    bytes = new Uint8Array(await file.arrayBuffer());
+    special = file.type !== 'image/jpeg' || specialPhoto(bytes);
+    key = { name: file.name, size: file.size, hash: await DedupStore.computeHash(bytes) };
   }
   await checkpoint();
   step({ stage: 'Conferindo no OneDrive' });
   key.providerId = JSON.stringify([dedup.providerId, info.relativePath, variant(profile, info.mimeType)]);
+  if (!isVideo && special && specialMode(prefs) === 'original')
+    key.providerId = JSON.stringify([dedup.providerId, info.relativePath, 'original']);
   const identity = isVideo ? (cacheable ? JSON.stringify([entry.name, entry.size]) : null) : key.hash;
   const local = { identity, profile, mime: info.mimeType };
   const remember = (id, tag, extra = {}) => {
@@ -1418,11 +1568,12 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     if (transfer?.temp?.uri && transfer.temp.uri !== small?.uri)
       await video.remove({ uri: transfer.temp.uri }).catch(() => {});
     transfer = null;
+    return details;
   }
   const sentId = dedup.remoteId(key);
   const saved = cacheable ? job.record : null;
   const known = saved?.id ? saved : { id: sentId, tag: dedup.tag(key) };
-  if (known.id && (cacheable || !isVideo)) {
+  if (!transfer?.session && known.id && (cacheable || !isVideo)) {
     const item = await drive.itemById(pair.accountId, known.id);
     await checkpoint();
     if (hasProof(known, item, rule)) {
@@ -1448,7 +1599,22 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       item.eTag === previous.eTag &&
       identicalPayloadProof(item, transfer.session)
     ) {
-      await confirmItem(item, undefined, transfer.details);
+      const { session, details } = transfer;
+      const record = await confirmItem(item, undefined, {
+        ...details,
+        sent256: session.fingerprint,
+        sent1: session.sha1,
+      });
+      const entry = {
+        name: info.relativePath,
+        before: info.size,
+        after: item.size,
+        details,
+        pairId: pair.id,
+        reason: 'Envio recuperado • ' + (record.pendingDelete ? 'exclusão pendente' : 'original mantido'),
+      };
+      current.files.push(entry);
+      await settle(pair, info, signature, record, entry);
       return total.skipped++;
     }
   }
@@ -1530,12 +1696,16 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
         }
       }
     } else {
-      if (profile.photo === 'original') blob = file;
+      if (profile.photo === 'original' || (special && specialMode(prefs) === 'original')) blob = file;
       else if (file.type !== 'image/jpeg') {
         blob = file;
         reason = 'Original mantido • formato sem recompressão';
       } else {
-        blob = await compressPhoto(file, limits(profile));
+        blob = await compressPhoto(file, {
+          ...limits(profile),
+          bytes,
+          allowSpecial: specialMode(prefs) !== 'original',
+        });
         reason =
           blob === file
             ? 'Original mantido • sem economia de espaço'
@@ -1599,6 +1769,8 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       method: pair.method || 'upload',
       mode: current.mode,
     };
+    details.special = special;
+    if (journal && cacheable) details.pendingDelete = deletionPlan(pair, info, details, prefs);
     const context = {
       details,
       rule,
@@ -1634,6 +1806,8 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     if (!confirmed || confirmed.size !== blob.size || (item.eTag && confirmed.eTag !== item.eTag))
       throw new Error('A versão enviada não pôde ser confirmada. Original mantido.');
     const hashes = confirmed.file?.hashes;
+    details.sent256 = digest.snapshot();
+    details.sent1 = digest.snapshotSha1();
     const verify = digest.check(hashes);
     if (verify !== null) {
       step({ stage: 'Conferindo integridade do envio' });
@@ -1641,14 +1815,17 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     }
     if (verify) current.checked++;
     else current.sizeOnly++;
-    await confirmItem(confirmed, undefined, details);
+    const record = await confirmItem(confirmed, undefined, details);
     total.sent++;
     current.files.push({
       name: info.relativePath,
       before: info.size,
       after: blob.size,
       details,
-      reason,
+      reason:
+        (special ? 'Foto especial ou incerta • ' : '') +
+        reason +
+        (record.pendingDelete ? ' • Exclusão solicitada' : ' • Original mantido no celular'),
       pairId: pair.id,
       thumb: current.files.length < 200 ? await thumb : '',
     });
@@ -1657,7 +1834,8 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     } catch {
       log('Sem espaço para atualizar a economia acumulada.');
     }
-    persist();
+    if (current.files.length === 1 || (!record.pendingDelete && current.files.length % 25 === 0))
+      await persist();
     if (!background && active === 'home') {
       if (current.files.length === 1) $('recent').replaceChildren();
       const latest = current.files.at(-1);
@@ -1665,16 +1843,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       if ($('recent').childElementCount > 4) $('recent').lastChild.remove();
     }
     await checkpoint();
-    // Só apaga o que acabou de ser enviado e cujo tamanho o OneDrive confirmou.
-    if (!cancelled && pair.method === UPLOAD_DELETE) {
-      if (!verify) log(info.relativePath + ' • Original mantido. OneDrive sem hash compatível.');
-      else if (
-        item.size === blob.size &&
-        (await saf.deleteUri({ uri: info.uri, size: info.size, lastModified: info.lastModified })).ok
-      )
-        total.deleted++;
-      else log(`${info.relativePath}: mantido no celular (envio não conferido)`);
-    }
+    if (!cancelled) await settle(pair, info, signature, record, current.files.at(-1));
   } finally {
     if (small?.uri && !retainTemp) await video.remove({ uri: small.uri });
   }
@@ -1770,7 +1939,7 @@ async function run(pairs, mode = 'manual') {
   lastReport = 0;
   $('log').replaceChildren();
   $('sync').disabled = true;
-  persist();
+  await persist();
   controller = new AbortController();
   pausedMs = 0;
   cancelled = false;
@@ -1807,7 +1976,7 @@ async function run(pairs, mode = 'manual') {
     for (const pair of pairs) {
       if (cancelled) break;
       if (!indexes.has(pair.accountId)) {
-        const index = new Changes(pair.accountId);
+        const index = new Changes(pair.accountId, storage);
         indexes.set(pair.accountId, index);
         if (fast) {
           step({ stage: 'Conferindo alterações no OneDrive' });
@@ -1822,26 +1991,38 @@ async function run(pairs, mode = 'manual') {
           }
         } else index.storage.removeItem(index.key);
       }
-      const dedup = new DedupStore({ providerId: `onedrive:${pair.accountId}:${pair.remote}` });
+      const dedup = new DedupStore({ storage, providerId: `onedrive:${pair.accountId}:${pair.remote}` });
       try {
-        const { files } = await saf.listFiles({ treeUri: pair.uri, recursive: pair.includeSubdirectories });
+        const files = await list(pair);
         const jobs = [];
         for (const info of files) {
           if (!/^(image|video)\//.test(info.mimeType) || !folders.shouldProcessEntry(pair, info.relativePath))
             continue;
-          const signature = stamp(pair, info, quality(pair));
+          const signature = backupKey(pair, info, quality(pair));
           if (
             info.size > 0 &&
             info.lastModified > 0 &&
+            !journal &&
             indexes.get(pair.accountId).matches(signature, rule)
           ) {
             total.skipped++;
             continue;
           }
-          jobs.push({ pair, info, dedup, signature });
+          jobs.push({
+            pair,
+            info,
+            dedup,
+            signature,
+            cached:
+              info.size > 0 && info.lastModified > 0 && indexes.get(pair.accountId).matches(signature, rule),
+          });
         }
         if (journal) await stageJobs(journal, pair.accountId, jobs);
         for (const job of jobs) {
+          if (!job.upload && !job.record?.pendingDelete && job.cached) {
+            total.skipped++;
+            continue;
+          }
           if (job.resume) current.resumed++;
           queue.push(job);
         }
@@ -1857,7 +2038,15 @@ async function run(pairs, mode = 'manual') {
       const { pair, info, dedup } = job;
       if (cancelled) break;
       try {
+        const before = current.files.length,
+          conflicts = current.conflicts;
         await syncFile(pair, info, dedup, resolveConflict, indexes.get(pair.accountId), rule, job);
+        if (!cancelled && before === current.files.length)
+          log(
+            info.relativePath +
+              ' • Original mantido • ' +
+              (current.conflicts > conflicts ? 'conflito pendente' : 'cópia existente'),
+          );
       } catch (error) {
         if (cancelled) break;
         total.errors++;
@@ -1896,7 +2085,7 @@ async function run(pairs, mode = 'manual') {
 
     scheduleAutomatic();
     current.end = Date.now();
-    persist();
+    if (!(await persist(true))) current.summary += ' Falha ao salvar o histórico ou índice.';
     const result = {
       summary: current.summary,
       retry: !!current.retry,
@@ -1906,7 +2095,6 @@ async function run(pairs, mode = 'manual') {
     };
     if (!background && scheduler) await scheduler.finish(result).catch(() => {});
     current = null;
-    invalidate();
     quotaCache.clear();
     if (!background) show(active);
     if (background) rpc('finish', result);
@@ -1920,6 +2108,7 @@ async function monitor() {
   if (!state.question && questionKey && $('collision').open) $('collision').close('cancel');
   if (!state.active) {
     if (current?.mirror) {
+      if (journal) await storage.init(listAccounts()).catch(failed);
       const last = history()[0];
       if (last?.summary) $('log').replaceChildren(el('li', { textContent: last.summary }));
       $('pause').disabled = false;
@@ -1928,7 +2117,6 @@ async function monitor() {
       paused = false;
       cancelled = false;
       pausedMs = 0;
-      invalidate();
       quotaCache.clear();
       show(active);
     }
@@ -1974,15 +2162,29 @@ async function runWorker() {
   }
   await run(pairs, manual ? 'manual' : 'automatic');
 }
-if (background)
-  runWorker().catch(() =>
-    rpc('finish', { retry: true, summary: 'Backup interrompido. Nova tentativa agendada.' }),
-  );
-else {
-  show('home');
-  if (scheduler) {
-    monitor();
-    setInterval(monitor, 1500);
-    document.addEventListener('visibilitychange', monitor);
+async function startApp() {
+  if (journal) {
+    await storage.init(listAccounts());
+    await secureAccounts(journal);
+  }
+  if (background)
+    runWorker().catch(() =>
+      rpc('finish', { retry: true, summary: 'Backup interrompido. Nova tentativa agendada.' }),
+    );
+  else {
+    document.addEventListener('visibilitychange', scheduleAutomatic);
+    scheduleAutomatic();
+    show('home');
+    if (scheduler) {
+      monitor();
+      setInterval(monitor, 1500);
+      document.addEventListener('visibilitychange', monitor);
+    }
   }
 }
+const ready = startApp();
+ready.catch((error) =>
+  background
+    ? rpc('finish', { retry: true, attention: true, summary: 'Falha ao abrir dados do backup.' })
+    : alert(error.message),
+);

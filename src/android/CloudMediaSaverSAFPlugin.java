@@ -434,48 +434,55 @@ public class CloudMediaSaverSAFPlugin extends Plugin {
         } catch (Exception e) { call.reject("Miniatura indisponível"); }
     }
 
-    @PluginMethod
-    public void listFiles(PluginCall call) {
-        String treeUriStr = call.getString("treeUri");
-        boolean recursive = call.getBoolean("recursive", false);
-        if (treeUriStr == null || treeUriStr.isEmpty()) {
-            call.reject("URI da pasta ausente");
-            return;
-        }
-        try {
-            DocumentFile root = DocumentFile.fromTreeUri(getContext(), Uri.parse(treeUriStr));
-            if (root == null || !root.canRead()) {
-                call.reject("Não foi possível ler a pasta selecionada");
-                return;
-            }
-            JSObject ret = new JSObject();
-            com.getcapacitor.JSArray files = new com.getcapacitor.JSArray();
-            collectTreeFiles(root, "", recursive, files);
-            ret.put("files", files);
-            call.resolve(ret);
-        } catch (Exception e) {
-            call.reject("Erro ao listar arquivos da pasta SAF: " + e.getMessage(), e);
-        }
-    }
+    private final java.util.concurrent.ExecutorService scans=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final String[] COLUMNS={
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE,
+        DocumentsContract.Document.COLUMN_LAST_MODIFIED
+    };
 
-    private void collectTreeFiles(DocumentFile directory, String prefix, boolean recursive,
-                                  com.getcapacitor.JSArray output) throws Exception {
-        for (DocumentFile child : directory.listFiles()) {
-            String name = child.getName() != null ? child.getName() : "";
-            if (child.isDirectory()) {
-                if (recursive) collectTreeFiles(child, prefix.isEmpty() ? name : prefix + "/" + name, true, output);
-                continue;
+    @PluginMethod public void listFiles(PluginCall call) {
+        final String path=call.getString("treeUri");
+        final boolean recursive=call.getBoolean("recursive",false);
+        scans.execute(()->{
+            try {
+                Uri tree=Uri.parse(path);
+                com.getcapacitor.JSArray files=new com.getcapacitor.JSArray();
+                long started=android.os.SystemClock.elapsedRealtime();
+                java.util.Set<String> visited=new java.util.HashSet<>();
+                collectTreeFiles(tree,DocumentsContract.getTreeDocumentId(tree),"",recursive,files,visited);
+                call.resolve(new JSObject().put("files",files).put("folders",visited.size())
+                    .put("elapsedMs",android.os.SystemClock.elapsedRealtime()-started));
+            } catch(Exception e){call.reject("Erro ao ler a pasta SAF.",e);}
+        });
+    }
+    private void collectTreeFiles(Uri tree,String id,String prefix,boolean recursive,
+            com.getcapacitor.JSArray files,java.util.Set<String> visited) throws Exception {
+        if(!visited.add(id))return;
+        Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id);
+        Map<String,String> sub=new java.util.LinkedHashMap<>();
+        try(Cursor c=getContext().getContentResolver().query(children,COLUMNS,null,null,null)){
+            if(c==null || c.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING) ||
+               c.getExtras().containsKey(DocumentsContract.EXTRA_ERROR))throw new java.io.IOException();
+            int doc=c.getColumnIndexOrThrow(COLUMNS[0]),display=c.getColumnIndexOrThrow(COLUMNS[1]),
+                type=c.getColumnIndexOrThrow(COLUMNS[2]),size=c.getColumnIndexOrThrow(COLUMNS[3]),
+                date=c.getColumnIndexOrThrow(COLUMNS[4]);
+            while(c.moveToNext()){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+                String child=c.getString(doc),name=c.getString(display),mime=c.getString(type);
+                if(name==null || child==null)throw new java.io.IOException();
+                if(DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)){
+                    if(recursive)sub.put(child,prefix+name+"/");
+                }else if(isSupportedPhotoName(name)){
+                    files.put(new JSObject().put("uri",DocumentsContract.buildDocumentUriUsingTree(tree,child).toString())
+                        .put("name",name).put("relativePath",prefix+name)
+                        .put("size",c.isNull(size)?0:c.getLong(size)).put("lastModified",c.isNull(date)?0:c.getLong(date))
+                        .put("mimeType",mime==null?"application/octet-stream":mime));
+                }
             }
-            if (!child.isFile() || !isSupportedPhotoName(name)) continue;
-            JSObject row = new JSObject();
-            row.put("uri", child.getUri().toString());
-            row.put("name", name);
-            row.put("relativePath", prefix.isEmpty() ? name : prefix + "/" + name);
-            row.put("size", child.length());
-            row.put("lastModified", child.lastModified());
-            row.put("mimeType", child.getType() != null ? child.getType() : "application/octet-stream");
-            output.put(row);
         }
+        for(Map.Entry<String,String> entry:sub.entrySet())
+            collectTreeFiles(tree,entry.getKey(),entry.getValue(),recursive,files,visited);
     }
 
     private boolean isSupportedPhotoName(String name) {
@@ -1028,6 +1035,7 @@ public class CloudMediaSaverSAFPlugin extends Plugin {
             }
             writeSessions.clear();
         }
+        scans.shutdownNow();
         super.handleOnDestroy();
     }
 

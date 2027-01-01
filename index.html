@@ -65,7 +65,7 @@
         </div>
         <div id="selection" hidden></div>
         <div id="photos"></div>
-        <button id="more" hidden>Mostrar mais</button>
+        <div id="more" hidden role="status">Carregando…</div>
       </section>
       <section id="tab-folders" hidden>
         <header>
@@ -190,6 +190,16 @@
         >Confere as mudanças no OneDrive e identifica arquivos locais por caminho, tamanho e data. Desative
         para conferir tudo novamente.</small
       >
+      <label>Fotos com movimento, HDR e retrato
+        <select id="special">
+          <option value="original">Enviar o original</option>
+          <option value="keep">Comprimir e manter o original no celular</option>
+          <option value="loss">Comprimir e permitir a exclusão</option>
+        </select>
+      </label>
+      <small>Fotos de formato incerto recebem a mesma proteção. O perfil Original continua sem compressão.</small>
+      <label class="item">Excluir após enviar versão comprimida<input class="switch" id="deleteCompressed" type="checkbox" /></label>
+      <small>Para as demais fotos e vídeos. Só vale em pastas com “Enviar e excluir” e após verificar o hash no OneDrive.</small>
       <div class="actions">
         <button data-close>Cancelar</button><button class="primary" id="saveRules">Salvar</button>
       </div>

@@ -1,3 +1,4 @@
+import { specialPhoto } from './protection.js';
 // Os offsets TIFF são relativos ao início do cabeçalho TIFF, não ao início do JPEG.
 function fixExif(seg, width, height) {
   const view = new DataView(seg.buffer, seg.byteOffset, seg.byteLength);
@@ -96,8 +97,10 @@ export function withMetadata(bytes, blob, width, height) {
   });
 }
 /** Só JPEG é comprimido; o original nunca é alterado. */
-export async function compressPhoto(file, { mp = 16, jpeg = 85 } = {}) {
+export async function compressPhoto(file, { mp = 16, jpeg = 85, allowSpecial = false, bytes } = {}) {
   if (file.type !== 'image/jpeg') return file;
+  bytes ??= new Uint8Array(await file.arrayBuffer());
+  if (!allowSpecial && specialPhoto(bytes)) return file;
   const image = await createImageBitmap(file, { imageOrientation: 'from-image' });
   const scale = Math.min(1, Math.sqrt((mp * 1e6) / (image.width * image.height)));
   const canvas = document.createElement('canvas');
@@ -107,6 +110,6 @@ export async function compressPhoto(file, { mp = 16, jpeg = 85 } = {}) {
   image.close();
   const blob = await new Promise((done) => canvas.toBlob(done, 'image/jpeg', jpeg / 100));
   if (!blob) throw new Error('Falha ao comprimir');
-  const out = withMetadata(new Uint8Array(await file.arrayBuffer()), blob, canvas.width, canvas.height);
+  const out = withMetadata(bytes, blob, canvas.width, canvas.height);
   return out.size < file.size ? out : file;
 }

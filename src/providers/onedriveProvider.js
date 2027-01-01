@@ -1,5 +1,5 @@
 import { background, rpc } from '../workerBridge.js';
-import { indexKey } from '../backupPolicy.js';
+
 import { CapacitorHttp } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 
@@ -22,6 +22,24 @@ async function post(path, data) {
 const PENDING = 'cloudMediaSaver_msPending_v2';
 const ACCOUNTS = 'cloudMediaSaver_accounts_v1';
 const tokens = new Map();
+let vault = null;
+async function wrap(account, value) {
+  if (!vault) return { refresh: value };
+  const sealed = (await vault.token({ account, value, seal: true })).value;
+  if (!sealed || (await vault.token({ account, value: sealed })).value !== value)
+    throw new Error('Não foi possível proteger a conta.');
+  return { sealed, refresh: undefined };
+}
+export async function secureAccounts(native) {
+  if (!native) return;
+  vault = native;
+  for (const a of listAccounts()) {
+    if (!a.refresh) continue;
+    const protectedToken = await wrap(a.id, a.refresh);
+    if (listAccounts().some((row) => row.id === a.id && row.refresh === a.refresh))
+      updateAccount(a.id, protectedToken);
+  }
+}
 const REDIRECT = 'cloudmediasaver://auth';
 const SCOPE = 'Files.ReadWrite User.Read offline_access';
 const base64url = (bytes) =>
@@ -42,7 +60,7 @@ export function updateAccount(id, changes) {
 }
 export function removeAccount(id) {
   tokens.delete(id);
-  localStorage.removeItem(indexKey(id));
+
   localStorage.setItem(ACCOUNTS, JSON.stringify(listAccounts().filter((a) => a.id !== id)));
 }
 
@@ -53,13 +71,15 @@ async function access(id) {
   if (!account) throw new Error('Escolha uma conta para esta pasta');
   const res = await post('token', {
     client_id: account.clientId,
-    refresh_token: account.refresh,
+    refresh_token: vault
+      ? (await vault.token({ account: id, value: account.sealed })).value
+      : account.refresh,
     grant_type: 'refresh_token',
     scope: SCOPE,
   });
   if (!res.access_token) throw new Error(`Reconecte a conta ${account.email}`);
   tokens.set(id, { value: res.access_token, expires: Date.now() + (res.expires_in - 60) * 1000 });
-  if (res.refresh_token) updateAccount(id, { refresh: res.refresh_token });
+  if (res.refresh_token) updateAccount(id, await wrap(id, res.refresh_token));
   return res.access_token;
 }
 
@@ -138,7 +158,7 @@ export const onedriveProvider = {
     if (!me.id) throw new Error('Não foi possível identificar a conta');
     updateAccount(me.id, {
       clientId: pending.clientId,
-      refresh: res.refresh_token,
+      ...(await wrap(me.id, res.refresh_token)),
       name: me.displayName,
       email: me.mail || me.userPrincipalName,
     });
@@ -176,9 +196,7 @@ export const onedriveProvider = {
   async itemById(account, id) {
     const res = await fetch(
       `${DRIVE}/items/${encodeURIComponent(id)}?$select=id,deleted,eTag,cTag,size,file`,
-      {
-        headers: { Authorization: `Bearer ${await access(account)}` },
-      },
+      { cache: 'no-store', headers: { Authorization: `Bearer ${await access(account)}` } },
     );
     if (res.status === 404) return false;
     if (!res.ok) throw await failure('Não foi possível consultar o OneDrive', res);

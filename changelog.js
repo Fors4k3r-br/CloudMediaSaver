@@ -1,8 +1,14 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.25';
-export const APP_BUILD = 29;
+export const APP_VERSION = '0.4.26';
+export const APP_BUILD = 30;
 
 export const CHANGELOG = [
+  {version:'0.4.26',build:30,date:'2027-01-01',changes:[
+    'Proteção de fotos com movimento, HDR, retrato e formatos incertos. Exclusão de versões comprimidas desativada por padrão.',
+    'Histórico por arquivo e retomada de exclusão com verificação de hash, origem e preferências.',
+    'Índices, histórico e catálogo de fotos em SQLite. Proteção do token pelo Android Keystore.',
+    'Leitura por pasta, miniaturas sob demanda e rolagem contínua. Verificação do APK debug a cada push.'
+  ]},
   {version:'0.4.25',build:29,date:'2026-12-31',changes:[
     'Backup manual em segundo plano independente da agenda automática, para todas as pastas ativas ou uma pasta selecionada.',
     'Retomada por intervalo confirmado pelo OneDrive. Reutilização do vídeo comprimido quando disponível.',

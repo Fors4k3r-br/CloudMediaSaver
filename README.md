@@ -2,9 +2,59 @@
 Sincroniza pastas do Android com o OneDrive (pasta `CloudMediaSaver`).
 
 Configuração: no registro da Microsoft, adicione o URI `cloudmediasaver://auth` (plataforma móvel e desktop) e crie no GitHub a variável `ID_DO_APLICATIVO_MICROSOFT`.
-APK: workflow "APK de teste".
+O workflow manual Gerar APK / AAB Android gera o instalador.
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
+
+## 0.4.26 (build 30)
+
+### Proteção dos originais
+
+Em Menu → Sincronização e conflitos, configure Fotos com movimento, HDR e retrato. A regra vale para backups manuais e automáticos, com ou sem a tela aberta. A detecção procura XMP, MPF, dados posteriores ao fim da primeira imagem e metadados incertos. Pode classificar um JPEG comum como especial, por exemplo se contiver informações privadas do fabricante. Não se deduz o modo da câmera apenas pela aparência da imagem.
+
+- **Enviar o original** é o padrão. Em uma pasta com Enviar e excluir, a cópia integral verificada permite remover o original local.
+- **Comprimir e manter o original no celular** permite reduzir o JPEG e preserva o arquivo no dispositivo, inclusive se não houver redução.
+- **Comprimir e permitir a exclusão** exige confirmação do risco de perda permanente. Movimento, HDR, profundidade, metadados ou resolução podem faltar na cópia.
+- **Excluir após enviar versão comprimida** começa desativado e exige confirmação separada para demais fotos e vídeos.
+
+O perfil Original não força compressão. Arquivos de imagem de outros formatos seguem sem recompressão. Envio apenas nunca apaga o arquivo. A primeira revisão de JPEGs antigos pode reler arquivos para verificar a presença de conteúdo auxiliar. O histórico registra resultados e decisões. Itens já confirmados e ignorados pelo índice entram na contagem de ignorados.
+
+### Retomada e agendamento
+
+O backup manual independe do automático. O automático começa desligado. Ative o agendamento e a execução em segundo plano para usar o WorkManager. A rede escolhida vale para ambos. Com o app aberto e sem o agendamento em segundo plano, o temporizador recomeça ao voltar à tela. O Android controla os horários e pode adiar tarefas. Forçar parada pode exigir nova abertura.
+
+Cada sessão válida é conferida com o OneDrive antes de reenviar dados. O app revalida localmente os blocos lidos e retoma no primeiro intervalo faltante. Sessão expirada, nova versão local, mudança de perfil ou perda de cache podem exigir nova conversão ou reinício daquele arquivo.
+
+O recibo guarda a intenção de excluir antes da remoção. Se houver interrupção, a próxima execução verifica o arquivo ainda presente na pasta ativa, a conta, o destino, a política vigente, tamanho e data locais e uma nova consulta ao OneDrive. Só SHA-256 ou SHA-1 do conteúdo enviado permitem excluir. Tamanho, eTag ou QuickXorHash sozinhos são insuficientes. Sem prova compatível, o original fica no celular. Não se cria autorização retroativa a partir de recibos antigos.
+
+### Armazenamento e galeria
+
+O banco privado é atualizado sem recriar a fila. Os dois índices e o histórico são migrados com transação, comparação e releitura antes de remover cada chave antiga. Dados de contas e pastas continuam disponíveis. O token de renovação é cifrado com AES-GCM usando chave do Android Keystore vinculada ao app e identificação da conta como dado autenticado. A migração confere a decifragem antes de substituir o campo anterior.
+
+O histórico guarda até 50 execuções, com orçamento de aproximadamente 8 milhões de caracteres, incluindo até cerca de 1 milhão para prévias. A galeria mantém até 256 miniaturas de até 128 Ki caracteres cada. A tela Fotos mostra o catálogo salvo, atualiza cada pasta em segundo plano e altera apenas os registros diferentes. A rolagem carrega grupos de 90 mídias. O catálogo permanece após o backup.
+
+### Validação reproduzível
+
+Use Node 22, Java 21 e Android SDK 35. Execute em uma cópia limpa do projeto.
+
+```sh
+npm ci
+npm run check
+npm install --no-save --package-lock=false @capacitor/android@7 @capacitor/cli@7
+npx cap add android
+node scripts/android.mjs --tests
+npx cap sync android
+cd android
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+```
+
+O workflow check-debug.yml executa a validação a cada push sem publicar release. O teste CatalogTest usa Robolectric com API 35, uma pasta simulada de 5.000 JPEGs, cinco rodadas e comparação das listas completas. A referência reproduz a travessia antiga, sem contar a verificação de permissão na raiz. As medições abrangem a listagem, sem renderização, rede ou latência física de armazenamento. O teste também verifica a migração da fila, gravação acima de 2 MB, reversão após erro e atualização do catálogo. O script opcional python3 scripts/benchmark_catalog.py mede um modelo SQLite separado.
+
+Antes de usar Enviar e excluir com mídias únicas, valide em pasta de teste com cópias descartáveis, uma foto com movimento, uma foto comum e um vídeo. Confira o download do OneDrive, o áudio e os metadados. Teste a interrupção e a alteração da regra de exclusão antes de retomar.
+
+## Histórico das versões anteriores
+
+As notas abaixo descrevem a versão indicada em cada seção. As regras atuais estão acima.
 
 ## 0.4.25 (build 29)
 
@@ -28,7 +78,7 @@ Em Menu → Sincronização e conflitos, habilite Backup automático e Executar 
 - Configurações de Wi-Fi, rede móvel ou ambas, somente carregando, bateria mínima e faixa horária local, inclusive atravessando a meia-noite. A rede vale para todos os modos. O manual ignora horário e bateria. No modo em primeiro plano, o relógio reinicia ao voltar ao aplicativo.
 - Expanda a notificação do Android para ver arquivo, etapa, contagem e velocidade durante a transferência. Pausar atua entre etapas ou blocos. Uma conversão em andamento pode terminar antes da pausa. Cancelar interrompe o lote atual e preserva a agenda. A conclusão é opcional. Sem novidades o worker evita o aviso final.
 - O WorkManager abre uma WebView interna sem Activity com os arquivos locais do aplicativo para reutilizar o mesmo motor de backup. A comunicação nativa aceita somente a página principal da origem local e operações específicas. O worker usa as contas e pastas existentes, a fila SQLite e a verificação incremental. Requer Android System WebView atualizado.
-- Uma execução por vez. Falhas podem gerar até três novas tentativas com espera crescente. O limite interno por execução é de uma hora, ou 8 min 30 s se o Android recusar a promoção ao serviço em primeiro plano. A próxima execução retoma os arquivos pendentes, reiniciando o arquivo incompleto. A opção “Sempre perguntar” deixa a decisão para o próximo backup manual. Em “Enviar e excluir”, o app confere o hash remoto e verifica tamanho e data locais novamente antes de remover a origem.
+- Uma execução por vez. Falhas podem gerar até três novas tentativas com espera crescente. O limite interno por execução é de uma hora, ou 8 min 30 s se o Android recusar a promoção ao serviço em primeiro plano. A partir da versão 0.4.25, a próxima execução pode retomar por intervalo. A opção “Sempre perguntar” deixa a decisão para o próximo backup manual. Em “Enviar e excluir”, o app confere o hash remoto e verifica tamanho e data locais novamente antes de remover a origem.
 
 ### Validação no aparelho
 
@@ -46,7 +96,7 @@ Ao abrir os detalhes, somente os itens vinculados à mídia selecionada são con
 ## 0.4.22 (build 26)
 
 - Abrir o app ou voltar do segundo plano reinicia a espera de 15 minutos. Não há disparo imediato. O botão manual continua disponível. A preferência do automático é mantida.
-- A fila do Android usa SQLite para registrar pendências e confirmações por conta, arquivo, destino e perfil. A cada execução o app cruza a fila com as pastas ativas e dá prioridade aos pendentes dentro de cada pasta. Um envio incompleto recomeça pelo arquivo, sem retomada parcial de bytes. O índice incremental e o histórico da versão anterior continuam disponíveis.
+- A fila do Android usa SQLite para registrar pendências e confirmações por conta, arquivo, destino e perfil. A cada execução o app cruza a fila com as pastas ativas e dá prioridade aos pendentes dentro de cada pasta. A retomada por intervalo foi adicionada na versão 0.4.25. O índice incremental e o histórico da versão anterior continuam disponíveis.
 - A confirmação usa a versão do item, a versão do conteúdo ou um hash fornecido pelo OneDrive. Nome e tamanho iguais são insuficientes. Para vídeos MP4 sem confirmação anterior, o automático com “Sempre perguntar” consulta o destino antes de comprimir. O manual pode comprimir uma vez para comparar o conteúdo. Use “Manter a versão existente” se quiser conservar a cópia remota em um conflito. Cancelar não confirma a cópia.
 - Os hashes SHA-1 e SHA-256 são calculados nos blocos do envio. No modo “Enviar e excluir”, se o OneDrive não retornar um desses valores ou houver divergência, o original fica no aparelho. Em Menu → Diagnóstico há contagens da última execução.
 - Teste de regressão sugerido no Android com uma pasta de teste em “Envio apenas”. Envie um vídeo, feche e reabra o app. Confirme que o backup não dispara imediatamente. Execute o backup manual duas vezes sem mudar o perfil. Na segunda conferência, espere zero envios e nenhuma recompressão. Confira também o retorno do segundo plano e o histórico.
@@ -63,10 +113,10 @@ Ao abrir os detalhes, somente os itens vinculados à mídia selecionada são con
 
 ## 0.4.16 (build 20)
 
-- A barra acima da navegação abre o backup em andamento. A pausa atua entre etapas e blocos de transferência. A conversão nativa iniciada pode terminar antes da pausa. Não há retomada após fechar o aplicativo.
+- A barra acima da navegação abre o backup em andamento. A pausa atua entre etapas e blocos de transferência. A conversão nativa iniciada pode terminar antes da pausa. O suporte à retomada foi ampliado nas versões posteriores.
 - Fotos mostra as pastas locais configuradas, ordenadas pela última modificação. Se o provedor não entregar miniaturas, o app usa ícones. O seletor por dia inclui o grupo visível. A seleção informa o tamanho total.
 - Menu → Qualidade define o padrão das próximas pastas. Cada pasta pode ter sua própria configuração. A alteração vale para novos envios e não substitui itens já reconhecidos como enviados. O perfil JPEG não altera outros formatos. O modo de vídeo reduzido usa o conversor existente.
-- Backup automático e limpeza manual ainda estão indisponíveis. A opção antiga de enviar e excluir continua independente. Teste com cópias em “Envio apenas”.
+- O backup automático foi adicionado posteriormente. A limpeza manual ainda está indisponível. A opção antiga de enviar e excluir continua independente. Teste com cópias em “Envio apenas”.
 - Validação local com Node 22 via `npm ci` e `npm run check`. Para o teste Android, gere o APK no workflow incluído, conecte o OneDrive e configure uma pasta de teste. Confira permissões, miniaturas, progresso nas quatro abas, retorno pelo indicador, pausa e cancelamento. Verifique os arquivos no OneDrive.
 
 ## 0.4.17 (build 21)

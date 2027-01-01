@@ -56,3 +56,16 @@ const version = APP_VERSION;
 fs.writeFileSync(gradle, fs.readFileSync(gradle, 'utf8')
   .replace(/versionName ".*?"/, `versionName "${version}"`)
   .replace(/versionCode \d+/, `versionCode ${APP_BUILD}`));
+
+// Test-only sources and dependencies are not packaged in the app.
+if (process.argv.includes('--tests')) {
+  fs.mkdirSync('android/app/src/test/java', { recursive: true });
+  fs.copyFileSync('tests/CatalogTest.java', 'android/app/src/test/java/CatalogTest.java');
+  fs.appendFileSync(gradle, `
+dependencies { testImplementation 'org.robolectric:robolectric:4.14.1' }
+android { testOptions { unitTests.all {
+    systemProperty 'robolectric.dependency.repo.url','https://repo.maven.apache.org/maven2'
+    testLogging.showStandardStreams = true
+} } }
+`);
+}
