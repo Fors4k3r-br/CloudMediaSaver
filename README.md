@@ -6,6 +6,14 @@ O workflow manual Gerar APK / AAB Android gera o instalador.
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
+## Áudio das fotos em movimento Samsung
+
+Quando o AAC comprimido fica mais longo que o original, o aplicativo verifica o fim do áudio em todos os canais. Só retira da reprodução blocos finais cuja duração e silêncio tenham sido confirmados. O histórico mostra quantos blocos foram corrigidos. Se houver som no trecho excedente ou dúvida sobre o sincronismo, o backup preserva o original. Na nova tentativa, a cópia já enviada fica intacta se a validação falhar.
+
+## Validação e publicação
+
+O workflow `deploy.yml` executa as verificações do projeto, os testes Android e a compilação debug. Em caso de falha, consulte o resumo da execução no GitHub Actions. A publicação no GitHub Pages depende do sucesso da validação na branch principal. O APK debug fica fora da publicação.
+
 ## Nova tentativa de compressão
 
 No **Histórico → Detalhes**, use **Tentar comprimir novamente** na execução que enviou originais por segurança. O botão também reconhece registros da v0.4.28 com a decisão e o hash do envio. Mantenha a pasta ativa, o mesmo perfil de movimento e a qualidade de fotos daquela pasta. O card da pasta e o editor mostram a regra efetiva para fotos, vídeos e fotos em movimento.

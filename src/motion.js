@@ -190,6 +190,10 @@ export async function compressMotion(file, data, uri, id, video, source, checkpo
       ...alignment,
       motion: true,
     });
+    if (fixed.trimmedBlocks) {
+      const removed = ((fixed.trimmedBlocks * 1024000) / alignment.rate).toFixed(2).replace('.', ',');
+      trace += ' • ' + fixed.trimmedBlocks + ' blocos AAC silenciosos removidos (' + removed + ' ms)';
+    }
     const chunks = [];
     for (let i = 0; i < fixed.size; i += 524288) {
       await checkpoint();

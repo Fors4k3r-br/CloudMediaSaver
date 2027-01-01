@@ -325,7 +325,207 @@ export async function motionInputPlan(file, checkpoint = async () => {}) {
   setDuration(mvhd, Math.max(duration(video.tk, true), ticks));
   return { patches, delay };
 }
-function syncMotion(input, output, { samples, rate }) {
+// Remove only complete terminal AAC access units from the playback tables.
+// mdat stays in place: offsets of the interleaved video and retained audio never change.
+function trimAacTable(audio, dropped) {
+  const parts = children(audio.table);
+  const names = parts.map(type);
+  const allowed = ['stsd', 'stts', 'stsz', 'stsc', 'stco', 'co64', 'sgpd', 'sbgp'];
+  ensure(
+    names.every((n) => allowed.includes(n)) && new Set(names).size === names.length,
+    'tabela AAC com extensões não suportadas para corte',
+  );
+  const atom = (name) => get(audio.table, name);
+  const count = frames(audio),
+    keep = count - dropped;
+  const offsets = atom('co64') || atom('stco'),
+    stride = atom('co64') ? 8 : 4;
+  ensure(keep > 0 && offsets && !(atom('co64') && atom('stco')), 'índice AAC incompatível');
+  const chunks = view(offsets).getUint32(12);
+  const map = atom('stsc'),
+    m = view(map),
+    rows = m.getUint32(12);
+  ensure(
+    chunks > 0 &&
+      chunks <= count &&
+      offsets.length === 16 + chunks * stride &&
+      rows > 0 &&
+      map.length === 16 + rows * 12 &&
+      m.getUint32(16) === 1,
+    'mapa de blocos AAC inválido',
+  );
+  const word = (n) => {
+    const data = new Uint8Array(4);
+    view(data).setUint32(0, n);
+    return data;
+  };
+  let seen = 0,
+    keptChunks = 0,
+    last = 0;
+  const entries = [];
+  for (let i = 0; i < rows; i++) {
+    const at = 16 + i * 12,
+      first = m.getUint32(at),
+      per = m.getUint32(at + 4);
+    const next = i + 1 < rows ? m.getUint32(at + 12) : chunks + 1;
+    ensure(next > first && next <= chunks + 1 && per > 0 && m.getUint32(at + 8) === 1, 'grupo AAC inválido');
+    for (let c = first; c < next; c++) {
+      const n = Math.min(keep - seen, per);
+      if (n > 0) {
+        keptChunks++;
+        if (n !== last) entries.push(word(c), word(n), word(1));
+        last = n;
+      }
+      seen += per;
+    }
+  }
+  measured(seen === count, 'amostras no mapa AAC', count, seen);
+  const size = atom('stsz'),
+    fixed = view(size).getUint32(12);
+  ensure(size.length === 20 + (fixed ? 0 : count * 4), 'tamanhos AAC inconsistentes');
+  // Preserve the exact per-packet clock, including one-tick quantization.
+  const times = atom('stts'),
+    tv = view(times),
+    runs = [];
+  let ticks = 0,
+    remaining = keep,
+    allTicks = 0;
+  for (let i = 16; i < times.length; i += 8) {
+    const n = tv.getUint32(i),
+      delta = tv.getUint32(i + 4);
+    ensure(n > 0 && Math.abs(delta - 1024) <= 1, 'duração de bloco AAC incompatível');
+    const used = Math.min(remaining, n);
+    if (used) runs.push(word(used), word(delta));
+    ticks += used * delta;
+    allTicks += n * delta;
+    remaining -= used;
+  }
+  ensure(
+    !remaining &&
+      Math.abs(allTicks - count * 1024) <= Math.ceil(scale(audio.md) / 10000) &&
+      Math.abs(ticks - keep * 1024) <= Math.ceil(scale(audio.md) / 10000),
+    'relógio AAC divergente do PCM',
+  );
+  const changes = {
+    stts: box('stts', [word(0), word(runs.length / 2), ...runs]),
+    stsz: box('stsz', [word(0), word(fixed), word(keep), size.subarray(20, fixed ? 20 : 20 + keep * 4)]),
+    stsc: box('stsc', [word(0), word(entries.length / 3), ...entries]),
+    [type(offsets)]: box(type(offsets), [
+      word(0),
+      word(keptChunks),
+      offsets.subarray(16, 16 + keptChunks * stride),
+    ]),
+  };
+  const group = atom('sbgp');
+  if (group) {
+    ensure(
+      group.length === 28 &&
+        view(group).getUint32(8) === 0 &&
+        view(group).getUint32(16) === 1 &&
+        view(group).getUint32(20) === count,
+      'agrupamento AAC incompatível',
+    );
+    changes.sbgp = group.slice();
+    view(changes.sbgp).setUint32(20, keep);
+  }
+  const table = box(
+    'stbl',
+    parts.map((p) => changes[type(p)] || p),
+  );
+  duration(audio.md, false, ticks);
+  const media = get(audio.track, 'mdia'),
+    minf = get(media, 'minf');
+  const replace = (parent, name, child) =>
+    box(
+      type(parent),
+      children(parent).map((x) => (type(x) === name ? child : x)),
+    );
+  const track = replace(audio.track, 'mdia', replace(media, 'minf', replace(minf, 'stbl', table)));
+  measured(
+    span({ table, md: audio.md }) === ticks / scale(audio.md),
+    'blocos úteis AAC',
+    keep,
+    frames({ table }),
+  );
+  return track;
+}
+
+// A matching count alone does not rule out a shift after the first frame.
+// For the Samsung layout compare decode timestamps only when they are also PTS.
+function verifyFrameClock(src, dst) {
+  function* starts(video) {
+    const table = get(video.table, 'stts'),
+      v = view(table);
+    ensure(
+      !get(video.table, 'ctts') && frames(video) <= 10000,
+      'ordem dos quadros incompatível com a correção AAC',
+    );
+    const edits = get(video.track, 'edts');
+    if (edits) {
+      const list = get(edits, 'elst'),
+        e = view(list);
+      ensure(
+        e.getUint32(12) === 1 &&
+          (list[8] === 0 ? e.getInt32(20) === 0 : list[8] === 1 && e.getBigInt64(24) === 0n),
+        'início do vídeo não confirmado',
+      );
+    }
+    let time = 0;
+    for (let p = 16; p < table.length; p += 8) {
+      for (let i = 0; i < v.getUint32(p); i++) {
+        yield time / scale(video.md);
+        time += v.getUint32(p + 4);
+      }
+    }
+  }
+  const output = starts(dst);
+  for (const expected of starts(src)) {
+    const actual = output.next().value;
+    measured(
+      Math.abs(actual - expected) <= 0.002,
+      'instante do quadro (tolerância de 2 ms)',
+      ms(expected),
+      ms(actual),
+    );
+  }
+}
+function confirmedPadding(audio, seconds, delay, alignment) {
+  const { rate, samples, sourceFrames, decodedFrames, silentFrames, channels } = alignment;
+  const extra = frames(audio) * 1024 - samples - sourceFrames;
+  const excess = Math.round((span(audio) - seconds) * rate) - samples;
+  const detail =
+    'AAC • excesso ' +
+    ms(excess / rate) +
+    ' • silêncio final ' +
+    (Number.isInteger(silentFrames) ? ms(silentFrames / rate) : 'não verificado');
+  ensure(
+    [sourceFrames, decodedFrames, silentFrames, channels].every(Number.isSafeInteger) &&
+      channels > 0 &&
+      channels <= 32 &&
+      sourceFrames > 0 &&
+      silentFrames >= 0 &&
+      silentFrames <= decodedFrames,
+    detail + ' • leitura incompleta',
+  );
+  // Samsung elst has a 0.1 ms clock. Only allow rounding at that precision.
+  ensure(
+    scale(audio.md) === rate &&
+      Math.abs(seconds * rate - sourceFrames) <= Math.ceil(rate / 10000) &&
+      decodedFrames === frames(audio) * 1024 &&
+      extra > 0 &&
+      extra % 1024 === 0,
+    detail + ' • contagem PCM divergente ou bloco parcial',
+  );
+  ensure(
+    extra <= Math.min(rate / 2, Math.ceil(delay * rate) + 2048),
+    detail + ' • excedente incompatível com o atraso original',
+  );
+  ensure(silentFrames >= extra, detail + ' • som detectado no trecho excedente');
+  return extra / 1024;
+}
+
+function syncMotion(input, output, alignment) {
+  const { samples, rate } = alignment;
   const a = tracks(input),
     b = tracks(output);
   const clock = scale(get(input, 'mvhd')),
@@ -375,7 +575,15 @@ function syncMotion(input, output, { samples, rate }) {
   const { delay, seconds } = audioTimeline(a.audio, clock);
   const start = Math.round(delay * hz);
   const skip = Math.round((samples * scale(b.audio.md)) / rate);
-  const available = span(b.audio) - skip / scale(b.audio.md);
+  let available = span(b.audio) - skip / scale(b.audio.md);
+  let audioTrack = b.audio.track;
+  if (available - seconds >= 0.055) {
+    verifyFrameClock(a.video, b.video);
+    const dropped = confirmedPadding(b.audio, seconds, delay, alignment);
+    audioTrack = trimAacTable(b.audio, dropped);
+    available = (duration(b.audio.md) - skip) / rate;
+    alignment.trimmedBlocks = dropped;
+  }
   measured(
     Math.abs(available - seconds) < 0.055,
     'duração AAC após compensação (tolerância de 55 ms)',
@@ -402,11 +610,11 @@ function syncMotion(input, output, { samples, rate }) {
   e.setUint32(p, length);
   e.setInt32(p + 4, skip);
   e.setUint16(p + 8, 1);
-  duration(b.audio.tk, true, start + length);
+  duration(get(audioTrack, 'tkhd'), true, start + length);
   duration(mvhd, false, Math.max(start + length, duration(b.video.tk, true)));
   const revised = box(
     'trak',
-    children(b.audio.track)
+    children(audioTrack)
       .filter((x) => type(x) !== 'edts')
       .flatMap((x) => (type(x) === 'tkhd' ? [x, box('edts', [box('elst', [edit])])] : [x])),
   );
@@ -436,7 +644,8 @@ function rebuild(input, output, alignment) {
 export async function restoreVideoDates(original, compressed, checkpoint = async () => {}, alignment) {
   const input = await movie(original, checkpoint);
   const output = await movie(compressed, checkpoint);
-  const revised = rebuild(input.bytes, output.bytes, alignment);
+  const timing = alignment ? { ...alignment, trimmedBlocks: 0 } : undefined;
+  const revised = rebuild(input.bytes, output.bytes, timing);
   const end = output.pos + output.bytes.length;
   // Se houver mídia depois do moov, manter os offsets stco/co64 originais.
   const move = end < compressed.size && revised.length !== output.bytes.length;
@@ -450,6 +659,7 @@ export async function restoreVideoDates(original, compressed, checkpoint = async
   const size = parts.reduce((sum, p) => sum + (p.size ?? p[1] - p[0]), 0);
   return {
     size,
+    trimmedBlocks: timing?.trimmedBlocks || 0,
     async slice(start, stop) {
       ensure(start >= 0 && stop <= size && start <= stop);
       const result = [];

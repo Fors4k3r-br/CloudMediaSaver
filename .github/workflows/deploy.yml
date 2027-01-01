@@ -28,21 +28,57 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: npm ci
+      - id: instalar_dependencias
+        run: npm ci
       # O check já executa o Vite e gera dist.
       - name: Testar o projeto e gerar a versão web
+        id: testes_web
         run: npm run check
-      - run: npm install --no-save --package-lock=false @capacitor/android@7 @capacitor/cli@7 @capacitor/assets@3
-      - name: Compilar e testar Android sem publicar o APK
+      - id: instalar_capacitor
+        run: npm install --no-save --package-lock=false @capacitor/android@7 @capacitor/cli@7 @capacitor/assets@3
+      - name: Criar projeto Android
+        id: criar_android
+        run: npx --no-install cap add android
+      - name: Configurar Android e testes
+        id: configurar_android
+        run: node scripts/android.mjs --tests
+      - name: Gerar ícones e telas de abertura
+        id: gerar_icones
+        run: npx --no-install capacitor-assets generate --android
+      - name: Sincronizar o Capacitor
+        id: sincronizar_capacitor
+        run: npx --no-install cap sync android
+      - name: Compilar e verificar APK debug
+        id: compilar_apk
+        working-directory: android
+        shell: bash
         run: |
-          npx cap add android
-          node scripts/android.mjs --tests
-          npx capacitor-assets generate --android
-          npx cap sync android
-          cd android
           chmod +x gradlew
-          ./gradlew :app:assembleDebug :app:testDebugUnitTest
+          ./gradlew :app:assembleDebug --stacktrace --console=plain
           test -s app/build/outputs/apk/debug/app-debug.apk
+      - name: Executar testes Android
+        id: testes_android
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest --stacktrace --console=plain
+      - name: Identificar a etapa e os testes com falha
+        if: failure()
+        env:
+          PREVIOUS_STEPS: ${{ toJSON(steps) }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, pathlib, xml.etree.ElementTree as ET
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
+              print("### Falha na validação", file=report)
+              for key, step in json.loads(os.environ["PREVIOUS_STEPS"]).items():
+                  if step["outcome"] == "failure":
+                      print(f"- Etapa `{key}`", file=report)
+              for path in pathlib.Path("android/app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+                  for test in ET.parse(path).iter("testcase"):
+                      for err in list(test.findall("failure")) + list(test.findall("error")):
+                          kind = err.get("type", "erro")
+                          print(f"- `{test.get('classname')}.{test.get('name')}` ({kind})", file=report)
+              print("Abra a etapa em vermelho e procure a primeira mensagem de erro.", file=report)
+          PYTHON
 
       - name: Preparar somente o site para o GitHub Pages
         if: github.ref == 'refs/heads/main'

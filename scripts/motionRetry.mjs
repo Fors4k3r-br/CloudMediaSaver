@@ -91,7 +91,19 @@ function box(name, ...parts) {
   const payload = Buffer.concat(parts);
   return Buffer.concat([u(8 + payload.length), Buffer.from(name), payload]);
 }
-function clip(delay, { wide = false, frames = 93, samples = 144, reverse = false, codec = 'hvc1' } = {}) {
+function clip(
+  delay,
+  {
+    wide = false,
+    frames = 93,
+    samples = 144,
+    reverse = false,
+    codec = 'hvc1',
+    soundDuration = 30720,
+    videoTicks = 1000,
+    large = false,
+  } = {},
+) {
   const header = (name, rate, dur) => box(name, u(0), u(333), u(333), u(rate), u(dur));
   const tk = (id, dur) =>
     box(
@@ -120,19 +132,21 @@ function clip(delay, { wide = false, frames = 93, samples = 144, reverse = false
           box('stsd', u(0), u(1), box(format)),
           box('stsz', u(0), u(1), u(count)),
           box('stts', u(0), u(1), u(count), u(ticks)),
+          box('stsc', u(0), u(2), u(1), u(47), u(1), u(4), u(count - 141), u(1)),
+          box(large ? 'co64' : 'stco', u(0), u(4), Buffer.alloc(large ? 32 : 16)),
         ),
       ),
     );
   }
-  const video = box('trak', tk(1, 3100), media('vide', 30000, frames, 1000, codec));
+  const video = box('trak', tk(1, 3100), media('vide', 30000, frames, videoTicks, codec));
   const entry = (n, start) =>
     wide
       ? Buffer.concat([u(0), u(n), u(start), u(start), u(65536)])
       : Buffer.concat([u(n), u(start), u(65536)]);
   const edits = delay
-    ? box('edts', box('elst', u(wide ? 1 << 24 : 0), u(2), entry(delay, -1), entry(30720, 0)))
+    ? box('edts', box('elst', u(wide ? 1 << 24 : 0), u(2), entry(delay, -1), entry(soundDuration, 0)))
     : Buffer.alloc(0);
-  const sound = box('trak', tk(2, 30720 + delay), edits, media('soun', 48000, samples, 1024, 'mp4a'));
+  const sound = box('trak', tk(2, soundDuration + delay), edits, media('soun', 48000, samples, 1024, 'mp4a'));
   return Buffer.concat([
     box('ftyp', Buffer.from('mp42')),
     box('moov', header('mvhd', 10000, 33100), ...(reverse ? [sound, video] : [video, sound])),
@@ -169,3 +183,45 @@ await assert.rejects(encode(clip(1351), { samples: 139 }), /AAC.*esperado.*encon
 await assert.rejects(encode(clip(1351), { frames: 92 }), /quadros.*93.*92/);
 await assert.rejects(encode(clip(1351), { codec: 'avc1' }), /HEVC.*avc1/);
 console.log('Movimento: atrasos, elst v0/v1, rejeição de cortes, resumo, cards e tentativa seletiva OK');
+
+// Reproduce the Samsung log with a measured 2048-sample encoder delay.
+for (const [delay, blocks, n, duration] of [
+  [285, 3, 144, 30720],
+  [1351, 8, 144, 30720],
+  [2337, 12, 140, 29866],
+]) {
+  const source = new Blob([clip(delay, { samples: n, soundDuration: duration })]);
+  const sourceFrames = n * 1024,
+    silentFrames = blocks * 1024;
+  const proof = {
+    motion: true,
+    rate: 48000,
+    samples: 2048,
+    sourceFrames,
+    decodedFrames: sourceFrames + 2048 + silentFrames,
+    channels: 2,
+    silentFrames,
+  };
+  const repair = (override = {}, opts = {}) =>
+    restoreVideoDates(
+      source,
+      new Blob([clip(0, { samples: n + 2 + blocks, large: blocks !== 8, ...opts })]),
+      async () => {},
+      { ...proof, ...override },
+    );
+  const restored = await repair();
+  assert.equal(restored.trimmedBlocks, blocks);
+  const bytes = Buffer.from(await (await restored.slice(0, restored.size)).arrayBuffer());
+  const at = bytes.lastIndexOf('elst');
+  assert.equal(bytes.readUInt32BE(at + 12), delay);
+  assert.equal(bytes.readUInt32BE(at + 24), duration);
+  assert.equal(bytes.readUInt32BE(at + 28), 2048);
+  assert.equal(bytes.readUInt32BE(bytes.lastIndexOf('stsz') + 12), n + 2);
+  assert.equal(bytes.readUInt32BE(bytes.lastIndexOf('stts') + 12), n + 2);
+  assert.equal(bytes.readUInt32BE(bytes.lastIndexOf(blocks === 8 ? 'stco' : 'co64') + 8), 4);
+  await assert.rejects(repair({ silentFrames: silentFrames - 1 }), /som detectado/);
+  await assert.rejects(repair({ decodedFrames: undefined }), /incompleta/);
+  await assert.rejects(repair({ sourceFrames: sourceFrames - 1 }), /bloco parcial/);
+  await assert.rejects(repair({}, { videoTicks: 1004 }), /instante do quadro/);
+}
+console.log('AAC Samsung: 3, 8 e 12 blocos, proteção contra som, deriva e PCM incompleto OK');

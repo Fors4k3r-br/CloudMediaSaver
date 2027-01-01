@@ -1,8 +1,13 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.29';
-export const APP_BUILD = 33;
+export const APP_VERSION = '0.4.30';
+export const APP_BUILD = 34;
 
 export const CHANGELOG = [
+  {version:'0.4.30',build:34,date:'2027-01-01',changes:[
+    'Fotos em movimento Samsung com verificação do silêncio no fim do AAC em todos os canais e correção dos blocos excedentes confirmados.',
+    'Histórico com quantidade de blocos corrigidos. O original é enviado quando o sincronismo ou o silêncio não puderem ser confirmados.',
+    'Validação Android em etapas separadas, com diagnóstico de falhas antes da publicação no GitHub Pages.'
+  ]},
   {version:'0.4.29',build:33,date:'2027-01-01',changes:[
     'Normalização do atraso inicial do áudio na cópia temporária Samsung e restauração após a conversão.',
     'Histórico com diagnóstico MP4, nova tentativa seletiva e resumo de movimento, originais protegidos, erros e economia.',

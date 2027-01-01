@@ -11,14 +11,61 @@ import java.nio.ByteOrder;
 // Compara PCM das duas faixas, sem assumir o atraso de um modelo de aparelho.
 final class AudioAlignment {
     static final class Sample {
-        final short[] pcm = new short[144000];
-        int rate, length;
+        final short[] pcm;
+        final short[] peaks;
+        int rate, length, channels;
+        boolean complete;
+
+        Sample() { this(false); }
+        Sample(boolean motion) {
+            pcm = new short[motion ? 480000 : 144000];
+            peaks = motion ? new short[pcm.length] : null;
+        }
+
+        // Count only a continuous quiet suffix. Inspect every channel independently
+        // so stereo cancellation or sound in just the right channel cannot pass.
+        void append(ByteBuffer data, int offset, int size, int count, boolean motion) {
+            if (count <= 0 || count > 32 || size % (count * 2) != 0 ||
+                    (channels != 0 && channels != count))
+                throw new IllegalStateException("PCM incompleto ou canais inconsistentes");
+            channels = count;
+            for (int j = offset; j < offset + size; j += count*2) {
+                if (length == pcm.length) {
+                    if (motion) throw new IllegalStateException("Áudio excede o limite de análise");
+                    break;
+                }
+                pcm[length++] = data.getShort(j);
+                if (!motion) continue;
+                int peak = 0;
+                for (int channel=0; channel<count; channel++)
+                    peak = Math.max(peak, Math.abs((int)data.getShort(j+2*channel)));
+                peaks[length-1] = (short)Math.min(peak, Short.MAX_VALUE);
+            }
+        }
+
+        int verifiedSilence(int from) {
+            if (!complete || peaks == null || from < 0 || from >= length || channels <= 0) return 0;
+            // The AAC filter can ring briefly at the transition to silence.
+            // Require RMS <= -60 dBFS in every 256-frame window, even across
+            // the boundary. Use the loudest channel per frame, never a downmix.
+            for (int start=from; start<length; start+=256) {
+                long energy=0;
+                int end=Math.min(start+256,length);
+                for (int i=start; i<end; i++) {
+                    int peak=peaks[i];
+                    if (peak > (start==from ? 256 : 32)) return 0;
+                    energy += peak*peak;
+                }
+                if (energy > 32L*32*(end-start)) return 0;
+            }
+            return length-from;
+        }
     }
 
-    static Sample decode(Context context, Uri uri) throws Exception {
+    static Sample decode(Context context, Uri uri, boolean motion) throws Exception {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
-        Sample sample = new Sample();
+        Sample sample = new Sample(motion);
         try {
             if ("file".equals(uri.getScheme())) extractor.setDataSource(uri.getPath());
             else extractor.setDataSource(context, uri, null);
@@ -35,7 +82,7 @@ final class AudioAlignment {
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 boolean eos = false;
                 long deadline = android.os.SystemClock.elapsedRealtime()+6000;
-                while (sample.length<sample.pcm.length && android.os.SystemClock.elapsedRealtime()<deadline) {
+                while ((motion || sample.length<sample.pcm.length) && android.os.SystemClock.elapsedRealtime()<deadline) {
                     int in = eos ? -1 : codec.dequeueInputBuffer(3000);
                     if (in>=0) {
                         ByteBuffer buf = codec.getInputBuffer(in);
@@ -58,12 +105,16 @@ final class AudioAlignment {
                     if (channels<=0) throw new IllegalStateException("Faixa inválida");
                     if (info.size>0) {
                         ByteBuffer data = codec.getOutputBuffer(out).order(ByteOrder.LITTLE_ENDIAN);
-                        for(int j=info.offset;j+1<info.offset+info.size && sample.length<sample.pcm.length;j+=channels*2)
-                            sample.pcm[sample.length++]=data.getShort(j);
+                        sample.append(data,info.offset,info.size,channels,motion);
                     }
                     codec.releaseOutputBuffer(out,false);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0) break;
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0) {
+                        sample.complete=true;
+                        break;
+                    }
                 }
+                if (motion && (!sample.complete || sample.length==0))
+                    throw new IllegalStateException("Fim da faixa AAC não confirmado");
                 break;
             }
             return sample;
@@ -77,6 +128,8 @@ final class AudioAlignment {
     // Only accept a common lag that also matches both halves of the clip.
     static int motionDelay(Sample src, Sample dst) {
         if (src.rate == 0 && dst.rate == 0) return 0;
+        if (src.channels != dst.channels)
+            throw new IllegalStateException("Canais de áudio esperados " + src.channels + ", encontrados " + dst.channels);
         if (src.rate != dst.rate || src.rate <= 0)
             throw new IllegalStateException("Taxa de áudio esperada " + src.rate + " Hz, encontrada " + dst.rate + " Hz");
         int limit = Math.min(src.rate / 2, Math.max(4096, dst.length - src.length + 4096));

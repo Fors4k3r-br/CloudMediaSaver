@@ -38,4 +38,34 @@ public class MotionAudioTest {
         System.arraycopy(a.pcm,72000,b.pcm,73024,70000);
         AudioAlignment.motionDelay(a,b);
     }
+
+    @Test public void verifiesAllChannelsBeyondThreeSeconds() {
+        int start=147456+2048;
+        for (int blocks : new int[]{3,8,12}) {
+            int extra=blocks*1024;
+            java.nio.ByteBuffer data=java.nio.ByteBuffer.allocate((start+extra)*4);
+            data.putShort((start-1)*4,(short)8000);
+            data.putShort(start*4,(short)180);
+            AudioAlignment.Sample clean=new AudioAlignment.Sample(true);
+            clean.append(data,0,data.capacity(),2,true);
+            assertEquals(0,clean.verifiedSilence(start));
+            clean.complete=true;
+            assertEquals(extra,clean.verifiedSilence(start));
+            assertEquals(0,clean.verifiedSilence(start-1));
+            data.putShort(data.capacity()-2,Short.MIN_VALUE);
+            AudioAlignment.Sample right=new AudioAlignment.Sample(true);
+            right.append(data,0,data.capacity(),2,true);
+            right.complete=true;
+            assertEquals(0,right.verifiedSilence(start));
+        }
+    }
+
+    @Test public void rejectsSustainedSoundAtBoundary() {
+        java.nio.ByteBuffer data=java.nio.ByteBuffer.allocate(4096);
+        for(int i=0;i<256;i++) data.putShort(i*4+2,(short)100);
+        AudioAlignment.Sample sample=new AudioAlignment.Sample(true);
+        sample.append(data,0,data.capacity(),2,true);
+        sample.complete=true;
+        assertEquals(0,sample.verifiedSilence(0));
+    }
 }

@@ -230,12 +230,19 @@ public class VideoPlugin extends Plugin {
             File temp=new File(converted.getPath()).getCanonicalFile();
             if (!temp.getParentFile().equals(getContext().getCacheDir().getCanonicalFile()) || !temp.getName().startsWith("cps_"))
                 throw new IllegalArgumentException("Arquivo temporário inválido");
-            AudioAlignment.Sample a=AudioAlignment.decode(getContext(),original(Uri.parse(call.getString("uri"))));
-            AudioAlignment.Sample b=AudioAlignment.decode(getContext(),Uri.fromFile(temp));
+            boolean motion=call.getBoolean("motion", false);
+            AudioAlignment.Sample a=AudioAlignment.decode(getContext(),original(Uri.parse(call.getString("uri"))),motion);
+            AudioAlignment.Sample b=AudioAlignment.decode(getContext(),Uri.fromFile(temp),motion);
             if (a.rate>0 && b.rate==0) throw new IllegalStateException("Áudio ausente na cópia");
             JSObject result=new JSObject();
-            result.put("samples",call.getBoolean("motion", false)
-                    ? AudioAlignment.motionDelay(a,b) : AudioAlignment.delay(a,b));
+            int lag=motion ? AudioAlignment.motionDelay(a,b) : AudioAlignment.delay(a,b);
+            result.put("samples",lag);
+            if (motion && a.complete && b.complete) {
+                result.put("sourceFrames",a.length);
+                result.put("decodedFrames",b.length);
+                result.put("silentFrames",b.verifiedSilence(lag+a.length));
+                result.put("channels",b.channels);
+            }
             result.put("rate",b.rate);
             call.resolve(result);
         } catch(Exception e){call.reject("Falha ao conferir sincronismo do áudio • " + e.getMessage(),e);}
