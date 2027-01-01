@@ -98,7 +98,7 @@ final class BackupRuntime {
                 if("ask".equals(method)&&policy.optBoolean("manual")){run.ask(args,call);return;}
                 if("finish".equals(method)){worker.complete(args);return;}
                 if("status".equals(method)){
-                    call.resolve(new JSObject().put("cancelled",run.cancelled).put("paused",run.paused).put("eligible",BackupControl.eligible(context,policy)));return;
+                    call.resolve(new JSObject().put("cancelled",run.cancelled).put("paused",run.paused).put("networkReady",BackupControl.connected(context,policy)).put("eligible",BackupControl.eligible(context,policy)));return;
                 }
                 if("update".equals(method)){run.publish(args,false);call.resolve();return;}
                 if("cancel".equals(method)){video.cancel(call);return;}
@@ -148,6 +148,7 @@ final class BackupRuntime {
                 case "token":journal.token(call);break;
                 case "catalog":journal.catalog(call);break;
                 case "thumbnail":journal.thumbnail(call);break;
+                case "batch":journal.batch(call);break;
                 case "stage":journal.stage(call);break;
                 case "journalFinish":journal.finish(call);break;
                 case "compress":video.compress(call);break;

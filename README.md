@@ -6,6 +6,26 @@ O workflow manual Gerar APK / AAB Android gera o instalador.
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
+## 0.4.27 (build 31)
+
+### Quando a conexão cai
+
+O backup manual funciona em segundo plano mesmo com o automático desligado. O automático em segundo plano requer a opção correspondente no Menu. A perda da rede permitida deixa a execução pendente no WorkManager. O Android decide quando iniciar a próxima tentativa após recuperar a conexão. Não é preciso abrir a interface. Uma pausa feita pelo usuário exige Continuar. Cancelar encerra o lote. Forçar parada nas configurações do Android pode exigir reabrir o aplicativo.
+
+A notificação de espera usa uma identificação separada da notificação do serviço. Expanda para ver quantos itens foram conferidos, enviados, ignorados e quantos faltam. Os ignorados incluem itens já conhecidos pelo índice. O app pode reler a lista local para detectar mudanças. Arquivos concluídos são reconhecidos por conta, pasta, destino, versão local, perfil e regra. Itens alterados, pendências de exclusão e sessões de upload incompletas passam por nova verificação. A posição de upload continua sendo confirmada pelo OneDrive.
+
+### Como conferir no aparelho
+
+1. Use uma pasta de teste em Envio apenas e inicie um backup manual com o automático desligado.
+2. Minimize o app e ative o modo avião durante a conferência. Desligue também o Wi-Fi caso permaneça conectado.
+3. Confira Aguardando conexão e os contadores. Volte à rede permitida sem abrir o aplicativo. Aguarde o Android liberar a tarefa.
+4. Com os mesmos arquivos e configurações, confira se o progresso começa no ponto salvo. Verifique também Pausar, Continuar e Cancelar separadamente.
+5. Repita com um vídeo grande para verificar a retomada dos blocos. Uma sessão expirada pode exigir o reinício daquele arquivo.
+
+Os testes de fila em scripts/batch.mjs reproduzem 55 de 135 itens, mudanças e inversão da ordem. Os testes Robolectric em tests/NetworkTest.java e tests/CatalogTest.java verificam a notificação e a reabertura do banco. Eles não medem as restrições de bateria de um aparelho real.
+
+Ao atualizar o repositório, mantenha deploy.yml e android.yml. Remova check-debug.yml se ainda existir na árvore anterior.
+
 ## 0.4.26 (build 30)
 
 ### Proteção dos originais
@@ -48,7 +68,7 @@ cd android
 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
-O workflow check-debug.yml executa a validação a cada push sem publicar release. O teste CatalogTest usa Robolectric com API 35, uma pasta simulada de 5.000 JPEGs, cinco rodadas e comparação das listas completas. A referência reproduz a travessia antiga, sem contar a verificação de permissão na raiz. As medições abrangem a listagem, sem renderização, rede ou latência física de armazenamento. O teste também verifica a migração da fila, gravação acima de 2 MB, reversão após erro e atualização do catálogo. O script opcional python3 scripts/benchmark_catalog.py mede um modelo SQLite separado.
+O workflow unificado deploy.yml valida cada push. A publicação do site na main depende dos testes e da compilação debug. O APK debug não é publicado. O teste CatalogTest usa Robolectric com API 35, uma pasta simulada de 5.000 JPEGs, cinco rodadas e comparação das listas completas. A referência reproduz a travessia antiga, sem contar a verificação de permissão na raiz. As medições abrangem a listagem, sem renderização, rede ou latência física de armazenamento. O teste também verifica a migração da fila, gravação acima de 2 MB, reversão após erro e atualização do catálogo. O script opcional python3 scripts/benchmark_catalog.py mede um modelo SQLite separado.
 
 Antes de usar Enviar e excluir com mídias únicas, valide em pasta de teste com cópias descartáveis, uma foto com movimento, uma foto comum e um vídeo. Confira o download do OneDrive, o áudio e os metadados. Teste a interrupção e a alteração da regra de exclusão antes de retomar.
 

@@ -13,7 +13,7 @@ public class BackupJournal extends Plugin {
     public void release() { if (helper != null) helper.close(); }
 
     @Override public void load() {
-        helper = new SQLiteOpenHelper(getContext(), "cloudmedia-backup.db", null, 3) {
+        helper = new SQLiteOpenHelper(getContext(), "cloudmedia-backup.db", null, 4) {
             @Override public void onCreate(SQLiteDatabase db) {
                 schema(db);
                 db.execSQL("CREATE TABLE jobs(account TEXT NOT NULL, signature TEXT NOT NULL, receipt TEXT, upload TEXT, pending INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(account,signature))");
@@ -111,6 +111,7 @@ public class BackupJournal extends Plugin {
         } catch (Exception e) { call.reject("Falha ao limpar o histórico local", e); }
     }
     private static void schema(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE IF NOT EXISTS batch(scope TEXT NOT NULL,run TEXT NOT NULL,signature TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(scope,run,signature))");
         db.execSQL("CREATE TABLE IF NOT EXISTS vault(k TEXT NOT NULL,n INTEGER NOT NULL,v TEXT NOT NULL,PRIMARY KEY(k,n))");
         db.execSQL("CREATE TABLE IF NOT EXISTS thumbs(k TEXT PRIMARY KEY,v TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS media(folder TEXT NOT NULL,uri TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(folder,uri))");
@@ -222,5 +223,32 @@ public class BackupJournal extends Plugin {
             }else output=new String(cipher.doFinal(bytes,12,bytes.length-12),"UTF-8");
             call.resolve(new JSObject().put("value",output));
         }catch(Exception e){call.reject("A chave da conta não está disponível. Reconecte o OneDrive.");}
+    }
+    // One row per completed item, independent of the upload receipt and its pending deletion.
+    @PluginMethod public void batch(PluginCall call){
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            String scope=call.getString("scope"),run=call.getString("run");
+            if(run==null||run.isEmpty()||!("manual".equals(scope)||"automatic".equals(scope)))
+                throw new IllegalArgumentException();
+            JSArray rows=new JSArray();
+            String action=call.getString("action");
+            if("save".equals(action)){
+                db.execSQL("INSERT OR REPLACE INTO batch VALUES(?,?,?,?)",new Object[]{
+                    scope,run,call.getString("key"),call.getString("result")});
+            }else if("clear".equals(action)){
+                db.delete("batch","scope=? AND run=?",new String[]{scope,run});
+            }else if("open".equals(action)){
+                db.beginTransaction();
+                try{
+                    db.delete("batch","scope=? AND run<>?",new String[]{scope,run});
+                    try(Cursor c=db.rawQuery("SELECT signature,result FROM batch WHERE scope=? AND run=?",new String[]{scope,run})){
+                        while(c.moveToNext())rows.put(new JSObject().put("key",c.getString(0)).put("result",c.getString(1)));
+                    }
+                    db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+            }else throw new IllegalArgumentException();
+            call.resolve(new JSObject().put("rows",rows));
+        }catch(Exception e){call.reject("Falha ao gravar ou recuperar a fila do backup.",e);}
     }
 }

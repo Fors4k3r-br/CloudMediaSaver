@@ -99,6 +99,22 @@ public class CatalogTest {
         Arrays.sort(old);Arrays.sort(fresh);
         System.out.println("Median ms: "+old[2]/1e6+" -> "+fresh[2]/1e6);
     }
+    @Test public void reopenBatch() throws Exception{
+        Context c=RuntimeEnvironment.getApplication();
+        BackupJournal j=new BackupJournal(){@Override public Context getContext(){return c;}};
+        j.load();
+        JSObject args=new JSObject().put("scope","manual").put("run","abc");
+        for(int i=0;i<55;i++){
+            Call save=new Call(args.put("action","save").put("key","file"+i).put("result","{}"));
+            j.batch(save);save.result();
+        }
+        j.release();j.load();
+        Call read=new Call(args.put("action","open"));
+        j.batch(read);assertEquals(55,read.result().getJSONArray("rows").length());
+        Call other=new Call(args.put("run","xyz"));
+        j.batch(other);assertEquals(0,other.result().getJSONArray("rows").length());
+        j.release();
+    }
     @Test public void upgrade()throws Exception{
         Context c=RuntimeEnvironment.getApplication();
         String name="cloudmedia-backup.db";

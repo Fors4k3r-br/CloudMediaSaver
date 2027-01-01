@@ -1,8 +1,13 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.26';
-export const APP_BUILD = 30;
+export const APP_VERSION = '0.4.27';
+export const APP_BUILD = 31;
 
 export const CHANGELOG = [
+  {version:'0.4.27',build:31,date:'2027-01-01',changes:[
+    'Retomada da fila após perda de conexão, com registro por arquivo no SQLite e revalidação de alterações.',
+    'Espera por rede permitida separada de pausa e cancelamento. Progresso recuperado entre tentativas do Android.',
+    'Notificação com itens conferidos, enviados, ignorados e pendentes. Validação e publicação web no mesmo workflow.'
+  ]},
   {version:'0.4.26',build:30,date:'2027-01-01',changes:[
     'Proteção de fotos com movimento, HDR, retrato e formatos incertos. Exclusão de versões comprimidas desativada por padrão.',
     'Histórico por arquivo e retomada de exclusão com verificação de hash, origem e preferências.',

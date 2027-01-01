@@ -1,3 +1,4 @@
+import { openBatch, batchKey, restoreQueue, counters } from './batch.js';
 import { BackupStorage, HISTORY, boundedHistory } from './storage.js';
 import { specialPhoto, specialMode, deletionPlan, removeVerified } from './protection.js';
 import { sameTarget } from './providers/resume.js';
@@ -162,7 +163,16 @@ function draw() {
     : count
       ? Math.floor((100 * (done + (expected ? Math.min(0.99, bytes / expected) : 0))) / count)
       : 0;
-  const title = cancelled ? 'Cancelando…' : paused ? 'Backup pausado' : 'Backup em andamento';
+  const title =
+    progress.waitingNetwork || current.waitingNetwork
+      ? 'Aguardando conexão'
+      : progress.resuming
+        ? 'Retomando backup…'
+        : cancelled
+          ? 'Cancelando…'
+          : paused
+            ? 'Backup pausado'
+            : 'Backup em andamento';
   $('status').textContent = title;
   $('p-title').textContent = count ? done + ' de ' + count + ' arquivos' : 'Preparando…';
   $('mini-title').textContent = title;
@@ -194,6 +204,11 @@ function draw() {
         stage,
         speed: $('p-speed').textContent,
         sent: total?.sent || 0,
+        skipped: total?.skipped || 0,
+        errors: total?.errors || 0,
+        activeKey: progress.activeKey,
+        preparing: !!progress.preparing,
+        resuming: !!progress.resuming,
         elapsed,
       })
       .catch(() => {});
@@ -227,6 +242,7 @@ async function checkpoint() {
     await watchNetwork(controller);
     if (paused && !cancelled) return checkpoint();
   }
+  if (current?.interrupted) throw new Error('Backup interrompido');
   if (cancelled) throw new Error('Backup cancelado');
 }
 $('pause').onclick = () => {
@@ -1082,6 +1098,13 @@ async function watchNetwork(token) {
         ? state.eligible
         : !scheduler && insideWindow(prefs) && (await allowed())
       : await allowed();
+  if (current === session && !cancelled && background && (state?.networkReady === false || !allowedNow)) {
+    session.interrupted = true;
+    session.waitingNetwork = state?.networkReady === false || !(await allowed());
+    session.retry = true;
+    token.abort();
+    return;
+  }
   if (!allowedNow && current === session && !cancelled) {
     session.retry = true;
     log('Backup interrompido. Confira a rede, o horário e a bateria.');
@@ -1552,6 +1575,7 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   };
   async function confirmItem(item, kept, extra = {}) {
     const details = { ...local, ...extra, ...receipt(item, kept), checkedAt: Date.now() };
+    job.confirmed = details;
     if (cacheable) {
       remember(item.id, item.eTag, details);
       if (!journal && index.ready && index.save() === false) log('Índice incremental indisponível.');
@@ -1884,13 +1908,15 @@ async function launchManual(pairs) {
     $('sync').disabled = false;
   }
 }
-async function run(pairs, mode = 'manual') {
+async function run(pairs, mode = 'manual', batchId, previousProgress) {
   if (current) return;
   if (!pairs.length) return log('Adicione ou ative um par de pastas.');
   if (mode === 'manual' && scheduler && !background) return launchManual(pairs);
   const rule = prefs[mode],
     fast = prefs.fast;
-  const indexes = new Map();
+  const indexes = new Map(),
+    deltas = new Map();
+  const batch = background && batchId ? await openBatch((args) => rpc('batch', args), mode, batchId) : null;
   const resolveConflict =
     background && mode === 'automatic'
       ? async () => {
@@ -1947,7 +1973,7 @@ async function run(pairs, mode = 'manual') {
   $('pause').replaceChildren(icon('pause'), 'Pausar');
   $('preview').replaceChildren();
   if (!background) show('home');
-  progress = { done: 0, count: 0, start: Date.now(), name: '', stage: 'Lendo as pastas' };
+  progress = { preparing: true, done: 0, count: 0, start: Date.now(), name: '', stage: 'Lendo as pastas' };
   $('progress-card').hidden = false;
   draw();
   const timer = setInterval(draw, 1000);
@@ -1956,6 +1982,7 @@ async function run(pairs, mode = 'manual') {
   try {
     if (!(await allowed())) {
       current.retry = true;
+      current.waitingNetwork = background;
       current.summary = 'Rede não permitida ou indisponível. Confira Menu → Rede para backup.';
       log(current.summary);
       return;
@@ -1971,7 +1998,7 @@ async function run(pairs, mode = 'manual') {
       return;
     }
     if (!background) await setKeepScreenOn(true);
-    const queue = [],
+    const candidates = [],
       read = [];
     for (const pair of pairs) {
       if (cancelled) break;
@@ -1981,11 +2008,18 @@ async function run(pairs, mode = 'manual') {
         if (fast) {
           step({ stage: 'Conferindo alterações no OneDrive' });
           try {
-            await index.refresh((cursor) =>
-              drive.changes(pair.accountId, cursor, checkpoint, controller.signal),
-            );
+            await index.refresh(async (cursor) => {
+              const key = 'cursor:' + pair.accountId;
+              const anchor = cursor || batch?.saved.get(key)?.cursor;
+              const delta = await drive.changes(pair.accountId, anchor, checkpoint, controller.signal);
+              if (anchor) deltas.set(pair.accountId, delta.changes);
+              if (batch && !batch.saved.has(key) && delta.cursor)
+                await batch.save(key, { cursor: delta.cursor });
+              return delta;
+            });
           } catch (e) {
-            if (cancelled) break;
+            if (background) await watchNetwork(controller);
+            if (cancelled || current.interrupted) break;
             index.storage.removeItem(index.key);
             log('Verificação completa nesta execução. ' + e.message);
           }
@@ -2018,41 +2052,105 @@ async function run(pairs, mode = 'manual') {
           });
         }
         if (journal) await stageJobs(journal, pair.accountId, jobs);
-        for (const job of jobs) {
-          if (!job.upload && !job.record?.pendingDelete && job.cached) {
-            total.skipped++;
-            continue;
-          }
-          if (job.resume) current.resumed++;
-          queue.push(job);
-        }
-
+        for (const job of jobs) candidates.push(job);
         read.push(pair);
       } catch (error) {
         total.errors++;
         log(`${pair.name}: ${error.message}`);
       }
     }
-    step({ count: queue.length, start: Date.now() });
+    const { queue, completed, cached } = restoreQueue(
+      candidates,
+      batch?.saved || new Map(),
+      rule,
+      deltas,
+      previousProgress?.activeKey,
+    );
+    const errors = total.errors;
+    total = counters(completed);
+    total.skipped += cached;
+    total.errors = errors;
+    current.resumed = queue.filter((job) => job.resume).length;
+    if (completed.length) log('Retomada • ' + completed.length + ' arquivos já conferidos neste backup.');
+    lastReport = 0;
+    if (!current.interrupted)
+      step({
+        preparing: false,
+        resuming: completed.length > 0,
+        done: completed.length,
+        count: queue.length + completed.length,
+        start: Date.now(),
+        stage: completed.length ? 'Retomando backup…' : 'Conferindo arquivos',
+      });
     for (const job of queue) {
       const { pair, info, dedup } = job;
-      if (cancelled) break;
+      if (cancelled || current.interrupted) break;
+      const before = current.files.length,
+        conflicts = current.conflicts,
+        prior = { ...total };
       try {
-        const before = current.files.length,
-          conflicts = current.conflicts;
+        await checkpoint();
+        lastReport = 0;
+        step({
+          activeKey: batchKey(job, rule),
+          resuming: false,
+          name: info.name,
+          stage: 'Conferindo arquivo',
+          bytes: 0,
+          expected: 0,
+        });
         await syncFile(pair, info, dedup, resolveConflict, indexes.get(pair.accountId), rule, job);
-        if (!cancelled && before === current.files.length)
+        if (cancelled || current.interrupted) break;
+        if (before === current.files.length)
           log(
             info.relativePath +
               ' • Original mantido • ' +
               (current.conflicts > conflicts ? 'conflito pendente' : 'cópia existente'),
           );
+        if (
+          batch &&
+          current.conflicts === conflicts &&
+          (total.sent > prior.sent || total.skipped > prior.skipped)
+        ) {
+          const record = job.confirmed || job.record;
+          await batch.save(batchKey(job, rule), {
+            id: record?.id,
+            tag: record?.tag,
+            sent: total.sent - prior.sent,
+            skipped: total.skipped - prior.skipped,
+            deleted: total.deleted - prior.deleted,
+          });
+        }
       } catch (error) {
-        if (cancelled) break;
+        if (background && !cancelled) await watchNetwork(controller);
+        if (cancelled || current.interrupted) break;
         total.errors++;
-        log(`${info.relativePath}: ${error.message}`);
+        log(info.relativePath + ': ' + error.message);
+        // Failure is not a completed check. Retry this file before the remaining queue.
+        if (
+          background &&
+          (error.name === 'AbortError' ||
+            (error.name === 'TypeError' && /fetch|network/i.test(error.message)))
+        ) {
+          current.retry = true;
+          current.interrupted = true;
+          break;
+        }
+        continue;
       }
-      step({ done: progress.done + 1, expected: 0 });
+      lastReport = 0;
+      step({ activeKey: null, done: progress.done + 1, expected: 0, bytes: 0 });
+    }
+    if (current.interrupted && !cancelled) {
+      current.summary =
+        (current.waitingNetwork ? 'Aguardando conexão' : 'Aguardando nova tentativa') +
+        ' • ' +
+        progress.done +
+        ' de ' +
+        progress.count +
+        ' conferidos';
+      current.quiet = true;
+      return;
     }
     if (!cancelled)
       for (const pair of read)
@@ -2088,11 +2186,13 @@ async function run(pairs, mode = 'manual') {
     if (!(await persist(true))) current.summary += ' Falha ao salvar o histórico ou índice.';
     const result = {
       summary: current.summary,
-      retry: !!current.retry,
+      retry: !!current.retry && !cancelled,
+      waitingNetwork: !!current.waitingNetwork && !cancelled,
       attention: !!current.attention,
       notify: !!current.attention || prefs.notifyEnd,
       quiet: !!current.quiet,
     };
+    if (batch && !result.retry) await batch.clear();
     if (!background && scheduler) await scheduler.finish(result).catch(() => {});
     current = null;
     quotaCache.clear();
@@ -2160,7 +2260,7 @@ async function runWorker() {
     rpc('finish', manual ? { attention: true, summary: 'Nenhuma pasta selecionada está ativa.' } : {});
     return;
   }
-  await run(pairs, manual ? 'manual' : 'automatic');
+  await run(pairs, manual ? 'manual' : 'automatic', job.batchId, job.previousProgress);
 }
 async function startApp() {
   if (journal) {

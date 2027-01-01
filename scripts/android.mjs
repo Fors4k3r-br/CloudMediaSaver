@@ -60,6 +60,7 @@ fs.writeFileSync(gradle, fs.readFileSync(gradle, 'utf8')
 // Test-only sources and dependencies are not packaged in the app.
 if (process.argv.includes('--tests')) {
   fs.mkdirSync('android/app/src/test/java', { recursive: true });
+  fs.copyFileSync('tests/NetworkTest.java', 'android/app/src/test/java/NetworkTest.java');
   fs.copyFileSync('tests/CatalogTest.java', 'android/app/src/test/java/CatalogTest.java');
   fs.appendFileSync(gradle, `
 dependencies { testImplementation 'org.robolectric:robolectric:4.14.1' }

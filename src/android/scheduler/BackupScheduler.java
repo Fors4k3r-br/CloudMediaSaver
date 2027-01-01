@@ -22,6 +22,8 @@ public class BackupScheduler extends Plugin {
     @PluginMethod public void schedule(PluginCall call){
         JSObject p=call.getData();
         try{
+            BackupControl.clear(getContext(),false);
+            BackupControl.prefs(getContext()).edit().remove("skipAutoRetry").apply();
             WorkManager wm=WorkManager.getInstance(getContext());
             Operation op;
             if(!p.optBoolean("auto")||!p.optBoolean("background")){
@@ -51,11 +53,16 @@ public class BackupScheduler extends Plugin {
     }
     private void queueManual(JSObject settings,boolean replacing)throws Exception{
         if(!BackupControl.visible(getContext()))throw new IllegalStateException("Ative as notificações do CloudMediaSaver.");
+        settings.remove("previousProgress");
+        if(!replacing){
+            settings.put("batchId",java.util.UUID.randomUUID().toString());
+            BackupControl.clear(getContext(),true);
+        }
         settings.put("manual",true).put("startMin",0).put("endMin",0).put("charging",false).put("battery",0);
         OneTimeWorkRequest.Builder builder=new OneTimeWorkRequest.Builder(BackupWorker.class)
             .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInputData(new Data.Builder().putString("policy",settings.toString()).build())
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS);
+            .setBackoffCriteria(BackoffPolicy.LINEAR,10,TimeUnit.SECONDS);
         if(Build.VERSION.SDK_INT>=31)builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST);
         WorkManager.getInstance(getContext()).enqueueUniqueWork(MANUAL,
             replacing?ExistingWorkPolicy.REPLACE:ExistingWorkPolicy.KEEP,builder.build()).getResult().get(10,TimeUnit.SECONDS);
@@ -83,9 +90,11 @@ public class BackupScheduler extends Plugin {
         }else{
             boolean held=BackupControl.held(getContext())!=null;
             try{
-                if(held||pending()){
+                boolean manual=held||pending();
+                JSObject saved=BackupControl.snapshot(getContext(),manual);
+                if(manual||saved.optBoolean("waitingNetwork")){
                     data.put("active",true).put("paused",held).put("waiting",true)
-                     .put("progress",new JSObject().put("stage",held?"Toque em Continuar para retomar":"Aguardando execução pelo Android ou rede disponível"));
+                     .put("progress",saved.put("stage",held?"Toque em Continuar para retomar":saved.optBoolean("waitingNetwork")?"Aguardando conexão":"Aguardando execução pelo Android ou rede disponível"));
                 }
             }catch(Exception ignored){}
         }
@@ -113,7 +122,14 @@ public class BackupScheduler extends Plugin {
                     catch(Exception e){BackupControl.hold(getContext(),held);throw e;}
                 }else if("cancel".equals(action)){
                     BackupControl.hold(getContext(),null);
-                    WorkManager.getInstance(getContext()).cancelUniqueWork(MANUAL);
+                    if(held!=null||pending()){
+                        BackupControl.clear(getContext(),true);
+                        WorkManager.getInstance(getContext()).cancelUniqueWork(MANUAL);
+                    }else{
+                        BackupControl.clear(getContext(),false);
+            BackupControl.prefs(getContext()).edit().remove("skipAutoRetry").apply();
+                        getContext().getSharedPreferences("cms_work",0).edit().putBoolean("skipAutoRetry",true).apply();
+                    }
                 }
             }
             call.resolve();
