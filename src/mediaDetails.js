@@ -1,3 +1,4 @@
+import { motionProfiles } from './motion.js';
 import { profiles, videoLabel } from './quality.js';
 import { indexKey, stamp } from './backupPolicy.js';
 import { hasProof } from './receipt.js';
@@ -17,6 +18,7 @@ export function savedQuality(entry) {
   if (entry.original) return 'Original';
   if (entry.original !== false || !entry.profile) return null;
   const q = entry.profile;
+  if (motionProfiles[q.motion]) return 'Movimento • ' + motionProfiles[q.motion].label;
   if (entry.mime?.startsWith('video/'))
     return (q.video === 'custom' ? 'Personalizado · ' : '') + videoLabel(q);
   if (q.photo === 'custom') return 'Personalizado · ' + q.mp + ' MP · JPEG ' + q.jpeg + '%';

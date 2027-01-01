@@ -73,6 +73,45 @@ final class AudioAlignment {
         }
     }
 
+    // A short motion clip may have a leading silence in addition to AAC priming.
+    // Only accept a common lag that also matches both halves of the clip.
+    static int motionDelay(Sample src, Sample dst) {
+        if (src.rate == 0 && dst.rate == 0) return 0;
+        if (src.rate != dst.rate || src.rate <= 0)
+            throw new IllegalStateException("Taxas de áudio incompatíveis");
+        int limit = Math.min(src.rate / 2, Math.max(4096, dst.length - src.length + 4096));
+        if (dst.length == dst.pcm.length) limit = src.rate / 2;
+        int n = Math.min(src.length, dst.length - limit);
+        if (n < 8192) throw new IllegalStateException("Áudio insuficiente");
+        double best = -1;
+        int lag = 0;
+        for (int offset=0; offset<=limit; offset++) {
+            double score = correlation(src,dst,offset,0,n,Math.max(1,n/512));
+            if (score > best) { best=score; lag=offset; }
+        }
+        int end = Math.min(src.length, dst.length - lag);
+        if (best < .65 || correlation(src,dst,lag,0,end/2,3) < .6 ||
+                correlation(src,dst,lag,end/2,end,3) < .6)
+            throw new IllegalStateException("Sincronismo inconclusivo");
+        return lag;
+    }
+
+    private static double correlation(Sample a, Sample b, int lag, int from, int end, int step) {
+        // Center both signals. A DC bias can mask drift in unrelated segments.
+        double xx=0, yy=0, xy=0, sx=0, sy=0;
+        int n=0;
+        for (int i=from; i<end; i+=step) {
+            double x=a.pcm[i], y=b.pcm[i+lag];
+            xx+=x*x; yy+=y*y; xy+=x*y;
+            sx+=x; sy+=y; n++;
+        }
+        if (n<2) return 0;
+        xx-=sx*sx/n;
+        yy-=sy*sy/n;
+        if (xx<=0 || yy<=0) return 0;
+        return (xy-sx*sy/n) / Math.sqrt(xx*yy);
+    }
+
     static int delay(Sample src, Sample dst) {
         if (src.rate!=dst.rate || src.rate<=0) return 0;
         int length=Math.min(src.length,dst.length-4096);

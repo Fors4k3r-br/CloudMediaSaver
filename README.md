@@ -6,6 +6,23 @@ O workflow manual Gerar APK / AAB Android gera o instalador.
 
 Versões: 0.4.1, 0.4.2 … 0.4.99, depois 0.5.0.
 
+## Fotos em movimento Samsung
+
+Em **Menu → Sincronização e conflitos → Fotos com movimento, HDR e retrato**, escolha **Comprimir preservando o movimento**, selecione a qualidade e salve. O perfil inicial é **Equilibrado**. A instalação continua usando a regra anterior até você mudar a opção. A qualidade de fotos da pasta precisa permitir compressão. O perfil de vídeos avulsos é independente.
+
+| Perfil | JPEG | Vídeo HEVC até | Taxa alvo | Áudio AAC |
+|---|---:|---:|---:|---:|
+| Alta qualidade | 95% | 1080p | 7 Mbps | 128 kbps |
+| Equilibrado | 90% | 1080p | 4 Mbps | 96 kbps |
+| Otimizado | 88% | 720p | 2,5 Mbps | 96 kbps |
+| Econômico | 85% | 720p | 1,5 Mbps | 64 kbps |
+
+A imagem mantém suas dimensões. Se o JPEG ficar maior, a imagem original é reutilizada. O Android codifica o vídeo e o áudio com Media3. As taxas reais dependem do aparelho. A rotina confere as faixas, a duração, a quantidade de quadros e o alinhamento do áudio antes de reconstruir o XMP e o índice Samsung SEF. O histórico indica a decisão.
+
+O suporte inicial cobre JPEG Samsung de até 26 MP com um clipe MP4 de até 32 MiB na estrutura reconhecida. Fotos especiais incompatíveis, ausência de suporte ao codec, sincronismo inconclusivo e falhas de reconstrução levam ao envio do original. Nesta opção o original de uma foto especial permanece no celular mesmo em pastas com **Enviar e excluir**. As regras de conflito com cópias existentes continuam valendo.
+
+Para verificar o resultado, use uma pasta de teste com destino vazio. Fotografe uma palma visível e audível com o movimento ativado. Confira o perfil no histórico, baixe o arquivo do OneDrive e reproduza o movimento na Galeria Samsung. Compare o instante da palma com o original. Repita em segundo plano.
+
 ## 0.4.27 (build 31)
 
 ### Quando a conexão cai
@@ -33,6 +50,7 @@ Ao atualizar o repositório, mantenha deploy.yml e android.yml. Remova check-deb
 Em Menu → Sincronização e conflitos, configure Fotos com movimento, HDR e retrato. A regra vale para backups manuais e automáticos, com ou sem a tela aberta. A detecção procura XMP, MPF, dados posteriores ao fim da primeira imagem e metadados incertos. Pode classificar um JPEG comum como especial, por exemplo se contiver informações privadas do fabricante. Não se deduz o modo da câmera apenas pela aparência da imagem.
 
 - **Enviar o original** é o padrão. Em uma pasta com Enviar e excluir, a cópia integral verificada permite remover o original local.
+- **Comprimir preservando o movimento** usa o perfil de movimento nos JPEGs Samsung compatíveis e mantém o original no celular.
 - **Comprimir e manter o original no celular** permite reduzir o JPEG e preserva o arquivo no dispositivo, inclusive se não houver redução.
 - **Comprimir e permitir a exclusão** exige confirmação do risco de perda permanente. Movimento, HDR, profundidade, metadados ou resolução podem faltar na cópia.
 - **Excluir após enviar versão comprimida** começa desativado e exige confirmação separada para demais fotos e vídeos.

@@ -1,3 +1,4 @@
+import { motionProfiles } from './motion.js';
 import { variant, videoLimits, limits } from './quality.js';
 export const rules = {
   ask: 'Sempre perguntar',
@@ -18,6 +19,10 @@ export function qualityVector(profile, mime, original) {
     const v = videoLimits(profile);
     return [v.height, v.mbps, v.audioKbps || Infinity];
   }
+  if (motionProfiles[profile.motion]) {
+    const m = motionProfiles[profile.motion];
+    return [Infinity, m.jpeg, m.height, m.mbps, m.audioKbps];
+  }
   const q = limits(profile);
   return [q.mp, q.jpeg];
 }
@@ -37,6 +42,10 @@ export function decide(rule, remote, local, previous) {
     return 'ask';
   const a = qualityVector(local.profile, local.mime, local.original);
   const b = qualityVector(previous.profile, previous.mime, previous.original);
+  if (local.profile.motion || previous.profile.motion) {
+    if (local.original !== previous.original) return local.original ? 'replace' : 'keep';
+    if (a.length !== b.length) return 'ask';
+  }
   if (a.every((v, i) => v <= b[i])) return 'keep';
   return a.every((v, i) => v >= b[i]) ? 'replace' : 'ask';
 }

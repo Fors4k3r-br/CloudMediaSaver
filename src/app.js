@@ -1,3 +1,4 @@
+import { compressMotion, motionProfile, motionProfiles } from './motion.js';
 import { openBatch, batchKey, restoreQueue, counters } from './batch.js';
 import { BackupStorage, HISTORY, boundedHistory } from './storage.js';
 import { specialPhoto, specialMode, deletionPlan, removeVerified } from './protection.js';
@@ -1000,6 +1001,8 @@ $('backupOptions').onclick = () => {
   $('scheduleNetwork').value = prefs.network;
   $('autoMode').checked = prefs.auto;
   $('special').value = specialMode(prefs);
+  $('motionProfile').value = motionProfile(prefs);
+  updateMotionFields();
   $('deleteCompressed').checked = prefs.deleteCompressed === true;
   $('fastMode').checked = prefs.fast;
   $('ruleManual').value = prefs.manual;
@@ -1007,6 +1010,15 @@ $('backupOptions').onclick = () => {
   scheduleFields();
   $('syncOptions').showModal();
 };
+for (const [id, preset] of Object.entries(motionProfiles))
+  $('motionProfile').add(new Option(preset.label, id));
+function updateMotionFields() {
+  $('motionSettings').hidden = $('special').value !== 'motion';
+  const q = motionProfiles[$('motionProfile').value];
+  $('motionHint').textContent = 'JPEG ' + q.jpeg + '% • até ' + q.height + 'p • ' +
+    q.mbps.toLocaleString('pt-BR') + ' Mbps • AAC ' + q.audioKbps + ' kbps';
+}
+$('special').onchange = $('motionProfile').onchange = updateMotionFields;
 $('saveRules').onclick = async () => {
   const next = {
     background: $('bgMode').checked,
@@ -1023,6 +1035,7 @@ $('saveRules').onclick = async () => {
     auto: $('autoMode').checked,
     fast: $('fastMode').checked,
     special: $('special').value,
+    motionProfile: $('motionProfile').value,
     deleteCompressed: $('deleteCompressed').checked,
   };
   if (
@@ -1461,6 +1474,8 @@ function identicalPayloadProof(item, session) {
 }
 function backupKey(pair, info, profile) {
   const key = stamp(pair, info, profile);
+  if (info.mimeType === 'image/jpeg' && profile.photo !== 'original' && specialMode(prefs) === 'motion')
+    return key + '|motion-' + motionProfile(prefs);
   // Prior JPEG receipts do not establish that auxiliary content survived.
   return info.mimeType === 'image/jpeg' && profile.photo !== 'original'
     ? key + '|protected-' + (specialMode(prefs) === 'original' ? 'original' : 'compress')
@@ -1568,6 +1583,11 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   key.providerId = JSON.stringify([dedup.providerId, info.relativePath, variant(profile, info.mimeType)]);
   if (!isVideo && special && specialMode(prefs) === 'original')
     key.providerId = JSON.stringify([dedup.providerId, info.relativePath, 'original']);
+  const preserveMotion = !isVideo && special && profile.photo !== 'original' && specialMode(prefs) === 'motion';
+  if (preserveMotion) {
+    profile.motion = motionProfile(prefs);
+    key.providerId = JSON.stringify([dedup.providerId, info.relativePath, 'motion-' + profile.motion]);
+  }
   const identity = isVideo ? (cacheable ? JSON.stringify([entry.name, entry.size]) : null) : key.hash;
   const local = { identity, profile, mime: info.mimeType };
   const remember = (id, tag, extra = {}) => {
@@ -1721,7 +1741,10 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
       }
     } else {
       if (profile.photo === 'original' || (special && specialMode(prefs) === 'original')) blob = file;
-      else if (file.type !== 'image/jpeg') {
+      else if (preserveMotion && file.type === 'image/jpeg') {
+        step({ stage: 'Comprimindo foto em movimento • ' + motionProfiles[profile.motion].label });
+        ({ blob, reason } = await compressMotion(file, bytes, info.uri, profile.motion, video, source, checkpoint));
+      } else if (file.type !== 'image/jpeg') {
         blob = file;
         reason = 'Original mantido • formato sem recompressão';
       } else {

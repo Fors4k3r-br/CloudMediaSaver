@@ -151,6 +151,7 @@ final class BackupRuntime {
                 case "batch":journal.batch(call);break;
                 case "stage":journal.stage(call);break;
                 case "journalFinish":journal.finish(call);break;
+                case "motionInput":video.motionInput(call);break;
                 case "compress":video.compress(call);break;
                 case "audioDelay":video.audioDelay(call);break;
                 case "connection":video.connection(call);break;

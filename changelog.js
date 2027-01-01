@@ -1,8 +1,12 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.27';
-export const APP_BUILD = 31;
+export const APP_VERSION = '0.4.28';
+export const APP_BUILD = 32;
 
 export const CHANGELOG = [
+  {version:'0.4.28',build:32,date:'2027-01-01',changes:[
+    'Compressão de fotos em movimento Samsung compatíveis com os perfis Alta qualidade, Equilibrado (padrão), Otimizado e Econômico.',
+    'Verificação do áudio e da estrutura da foto. Envio do original em caso de falha e proteção da cópia no celular.'
+  ]},
   {version:'0.4.27',build:31,date:'2027-01-01',changes:[
     'Retomada da fila após perda de conexão, com registro por arquivo no SQLite e revalidação de alterações.',
     'Espera por rede permitida separada de pausa e cancelamento. Progresso recuperado entre tentativas do Android.',

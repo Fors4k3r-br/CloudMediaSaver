@@ -193,10 +193,19 @@
       <label>Fotos com movimento, HDR e retrato
         <select id="special">
           <option value="original">Enviar o original</option>
+          <option value="motion">Comprimir preservando o movimento</option>
           <option value="keep">Comprimir e manter o original no celular</option>
           <option value="loss">Comprimir e permitir a exclusão</option>
         </select>
       </label>
+      <div id="motionSettings" hidden>
+        <label>Qualidade das fotos em movimento
+          <select id="motionProfile"></select>
+        </label>
+        <small id="motionHint"></small>
+        <small>Para fotos em movimento Samsung compatíveis. O original fica no celular.
+          Em caso de falha, HDR, retrato ou formato incompatível, enviamos o original.</small>
+      </div>
       <small>Fotos de formato incerto recebem a mesma proteção. O perfil Original continua sem compressão.</small>
       <label class="item">Excluir após enviar versão comprimida<input class="switch" id="deleteCompressed" type="checkbox" /></label>
       <small>Para as demais fotos e vídeos. Só vale em pastas com “Enviar e excluir” e após verificar o hash no OneDrive.</small>

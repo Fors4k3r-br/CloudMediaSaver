@@ -53,6 +53,45 @@ public class VideoPlugin extends Plugin {
         };
     }
 
+    // Copy just the verified MP4 range, never expose the entire JPEG to Transformer.
+    @PluginMethod
+    public void motionInput(PluginCall call) {
+        File file = null;
+        try {
+            int offset = call.getInt("offset"), length = call.getInt("length");
+            Uri uri = Uri.parse(call.getString("uri"));
+            if (!"content".equals(uri.getScheme()) || offset < 24 || length < 16 || length > 32*1024*1024)
+                throw new IOException("Intervalo inválido");
+            java.security.MessageDigest hash = java.security.MessageDigest.getInstance("SHA-256");
+            file = File.createTempFile("cps_motion_", ".mp4", getContext().getCacheDir());
+            try (InputStream in = getContext().getContentResolver().openInputStream(original(uri));
+                 OutputStream out = new FileOutputStream(file)) {
+                byte[] buffer = new byte[65536];
+                while (offset > 0) {
+                    long skipped = in.skip(offset);
+                    if (skipped <= 0) {
+                        skipped = in.read(buffer, 0, Math.min(buffer.length, offset));
+                        if (skipped <= 0) throw new EOFException();
+                    }
+                    offset -= (int) skipped;
+                }
+                while (length > 0) {
+                    int n = in.read(buffer, 0, Math.min(buffer.length, length));
+                    if (n <= 0) throw new EOFException();
+                    hash.update(buffer, 0, n);
+                    out.write(buffer, 0, n);
+                    length -= n;
+                }
+            }
+            if (!Base64.encodeToString(hash.digest(), Base64.NO_WRAP).equals(call.getString("digest")))
+                throw new IOException("A foto mudou durante a leitura");
+            call.resolve(new JSObject().put("uri", Uri.fromFile(file).toString()));
+        } catch (Exception e) {
+            if (file != null) file.delete();
+            call.reject("Falha ao extrair o movimento", e);
+        }
+    }
+
     @PluginMethod
     public void compress(PluginCall call) {
         main.post(() -> {
@@ -65,6 +104,7 @@ public class VideoPlugin extends Plugin {
                 int height = call.getInt("height", 1080);
                 double mbps = call.getDouble("mbps", 12.0);
                 int audioKbps = call.getInt("audioKbps", 0);
+                boolean motion = call.getBoolean("motion", false);
                 boolean transcodeAudio = audioKbps != 0;
                 if (transcodeAudio && !(audioKbps == 64 || audioKbps == 96 || audioKbps == 128
                         || audioKbps == 160 || audioKbps == 192 || audioKbps == 256))
@@ -92,6 +132,7 @@ public class VideoPlugin extends Plugin {
                 } finally { meta.release(); }
                 int width = height == 480 ? 854 : height == 1440 ? 2560 : height * 16 / 9;
                 int bitrate = Math.round((float) mbps * 1000000f * Math.max(1f, Math.min(2f, fps / 30f)));
+                if (motion) bitrate = (int) (mbps * 1000000);
                 int longer = Math.max(w, h), shorter = Math.min(w, h);
                 boolean downscale = longer > width || shorter > height;
                 if (!downscale && (inputRate == 0 || inputRate <= bitrate)) {
@@ -112,7 +153,7 @@ public class VideoPlugin extends Plugin {
                     .build();
                 Transformer.Builder builder = new Transformer.Builder(getContext())
                     .setEncoderFactory(transcodeAudio ? audioEncoder(encoder, audioKbps) : encoder)
-                    .setVideoMimeType(MimeTypes.VIDEO_H264);
+                    .setVideoMimeType(motion ? MimeTypes.VIDEO_H265 : MimeTypes.VIDEO_H264);
                 if (transcodeAudio) builder.setAudioMimeType(MimeTypes.AUDIO_AAC);
                 transformer = builder.addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition c, ExportResult result) {
@@ -176,7 +217,8 @@ public class VideoPlugin extends Plugin {
             AudioAlignment.Sample b=AudioAlignment.decode(getContext(),Uri.fromFile(temp));
             if (a.rate>0 && b.rate==0) throw new IllegalStateException("Áudio ausente na cópia");
             JSObject result=new JSObject();
-            result.put("samples",AudioAlignment.delay(a,b));
+            result.put("samples",call.getBoolean("motion", false)
+                    ? AudioAlignment.motionDelay(a,b) : AudioAlignment.delay(a,b));
             result.put("rate",b.rate);
             call.resolve(result);
         } catch(Exception e){call.reject("Falha ao conferir sincronismo do áudio",e);}

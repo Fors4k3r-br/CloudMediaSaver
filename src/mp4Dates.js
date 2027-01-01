@@ -188,8 +188,125 @@ function syncAudio(input, output, { samples = 0, rate = 0 } = {}) {
   duration(mvhd, false, maxDuration);
   return box('moov', parts);
 }
+// The Samsung MP4s use an empty edit for the time between shutter video
+// start and first sound. AAC encoder priming is a separate media offset.
+function syncMotion(input, output, { samples, rate }) {
+  const field = (a, delta = 0) => header(a) + (a[header(a)] === 1 ? 20 : 12) + delta;
+  const scale = (a) => view(a).getUint32(field(a));
+  function duration(a, track = false, value) {
+    const p = field(a, track ? 8 : 4),
+      wide = a[header(a)] === 1;
+    if (value !== undefined) {
+      ensure(Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff);
+      if (wide) view(a).setBigUint64(p, BigInt(value));
+      else view(a).setUint32(p, value);
+    }
+    return wide ? Number(view(a).getBigUint64(p)) : view(a).getUint32(p);
+  }
+  function tracks(movie) {
+    const result = {};
+    for (const track of children(movie).filter((a) => type(a) === 'trak')) {
+      const media = get(track, 'mdia'),
+        handler = get(media, 'hdlr');
+      const kind = view(handler).getUint32(header(handler) + 8);
+      const key = kind === 0x736f756e ? 'audio' : kind === 0x76696465 ? 'video' : null;
+      ensure(key && !result[key]);
+      result[key] = {
+        track,
+        tk: get(track, 'tkhd'),
+        md: get(media, 'mdhd'),
+        table: get(get(media, 'minf'), 'stbl'),
+      };
+    }
+    ensure(result.video);
+    return result;
+  }
+  const a = tracks(input),
+    b = tracks(output);
+  const clock = scale(get(input, 'mvhd')),
+    mvhd = get(output, 'mvhd'),
+    hz = scale(mvhd);
+  const frames = (t) => view(get(t.table, 'stsz')).getUint32(16);
+  // Samsung sometimes includes the empty edit in mdhd. stts counts media only.
+  function span(t) {
+    const table = get(t.table, 'stts'),
+      v = view(table);
+    const n = v.getUint32(12);
+    ensure(n > 0 && 16 + 8 * n === table.length);
+    let sum = 0,
+      count = 0;
+    for (let pos = 16; pos < table.length; pos += 8) {
+      count += v.getUint32(pos);
+      sum += v.getUint32(pos) * v.getUint32(pos + 4);
+    }
+    ensure(Number.isSafeInteger(sum) && count === frames(t));
+    return sum / scale(t.md);
+  }
+  const codec = (t) => String.fromCharCode(...get(t.table, 'stsd').subarray(20, 24));
+  ensure(clock && hz && frames(a.video) > 0 && frames(a.video) === frames(b.video));
+  ensure(['hvc1', 'hev1'].includes(codec(b.video)) && Math.abs(span(a.video) - span(b.video)) < 0.045);
+  // A 90-degree rotation may be stored in tkhd or baked into the pixels.
+  function aspect(t) {
+    const tk = t.tk,
+      v = view(tk);
+    const w = v.getUint32(tk.length - 8),
+      h = v.getUint32(tk.length - 4);
+    const rotated = v.getInt32(tk.length - 44) === 0;
+    return rotated ? h / w : w / h;
+  }
+  ensure(Math.abs(aspect(a.video) - aspect(b.video)) < 0.015);
+  ensure(!!a.audio === !!b.audio);
+  if (!a.audio) {
+    ensure(!rate && !samples);
+    return output;
+  }
+  ensure(
+    codec(b.audio) === 'mp4a' && rate > 0 && Number.isInteger(samples) && samples >= 0 && samples <= rate / 2,
+  );
+  const edits = get(a.audio.track, 'edts');
+  let delay = 0,
+    seconds = span(a.audio);
+  if (edits) {
+    const list = get(edits, 'elst'),
+      e = view(list);
+    ensure(list[8] === 0 && e.getUint32(12) === 2 && e.getInt32(20) === -1 && e.getInt32(32) === 0);
+    delay = e.getUint32(16) / clock;
+    seconds = e.getUint32(28) / clock;
+    ensure(Math.abs(seconds - span(a.audio)) < 0.025);
+  }
+  const start = Math.round(delay * hz);
+  const skip = Math.round((samples * scale(b.audio.md)) / rate);
+  const available = span(b.audio) - skip / scale(b.audio.md);
+  ensure(Math.abs(available - seconds) < 0.055 && Math.abs(start / hz - delay) <= 0.002);
+  const length = Math.round(Math.min(seconds, available) * hz);
+  ensure(length > 0 && Math.abs(length / hz - seconds) < 0.025);
+  const edit = new Uint8Array(start ? 32 : 20),
+    e = view(edit);
+  e.setUint32(4, start ? 2 : 1);
+  if (start) {
+    e.setUint32(8, start);
+    e.setInt32(12, -1);
+    e.setUint16(16, 1);
+  }
+  const p = start ? 20 : 8;
+  e.setUint32(p, length);
+  e.setInt32(p + 4, skip);
+  e.setUint16(p + 8, 1);
+  duration(b.audio.tk, true, start + length);
+  duration(mvhd, false, Math.max(start + length, duration(b.video.tk, true)));
+  const revised = box(
+    'trak',
+    children(b.audio.track)
+      .filter((x) => type(x) !== 'edts')
+      .flatMap((x) => (type(x) === 'tkhd' ? [x, box('edts', [box('elst', [edit])])] : [x])),
+  );
+  return box(
+    'moov',
+    children(output).map((x) => (x.byteOffset === b.audio.track.byteOffset ? revised : x)),
+  );
+}
 function rebuild(input, output, alignment) {
-  output = syncAudio(input, output, alignment);
+  output = alignment?.motion ? syncMotion(input, output, alignment) : syncAudio(input, output, alignment);
   copyDates(input, output);
   const location = gps(input),
     meta = mdta(input);

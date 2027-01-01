@@ -62,6 +62,7 @@ if (process.argv.includes('--tests')) {
   fs.mkdirSync('android/app/src/test/java', { recursive: true });
   fs.copyFileSync('tests/NetworkTest.java', 'android/app/src/test/java/NetworkTest.java');
   fs.copyFileSync('tests/CatalogTest.java', 'android/app/src/test/java/CatalogTest.java');
+  fs.copyFileSync('tests/MotionAudioTest.java', 'android/app/src/test/java/MotionAudioTest.java');
   fs.appendFileSync(gradle, `
 dependencies { testImplementation 'org.robolectric:robolectric:4.14.1' }
 android { testOptions { unitTests.all {

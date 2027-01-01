@@ -3,7 +3,7 @@ import { registerPlugin } from '@capacitor/core';
 
 export const video = background
   ? {
-      ...workerPlugin(['compress', 'read', 'remove', 'audioDelay', 'connection', 'cancel']),
+      ...workerPlugin(['motionInput', 'compress', 'read', 'remove', 'audioDelay', 'connection', 'cancel']),
       async addListener(name, cb) {
         globalThis.cmsEvent = (event, data) => {
           if (event === 'video') cb(data);

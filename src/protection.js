@@ -45,7 +45,7 @@ export function specialPhoto(bytes) {
   return true;
 }
 export function specialMode(prefs) {
-  return ['keep', 'loss'].includes(prefs.special) ? prefs.special : 'original';
+  return ['keep', 'loss', 'motion'].includes(prefs.special) ? prefs.special : 'original';
 }
 export function canRemove(prefs, details) {
   if (details.method !== 'upload-delete' || typeof details.original !== 'boolean') return false;
