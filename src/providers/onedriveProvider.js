@@ -207,6 +207,7 @@ export const onedriveProvider = {
   /** Colisão de caminho não comprova que o conteúdo seja o mesmo. */
   async findUploaded(account, path) {
     const res = await fetch(`${DRIVE}/root:/${encode(path)}?$select=id,eTag,cTag,size,file`, {
+      cache: 'no-store',
       headers: { Authorization: `Bearer ${await access(account)}` },
     });
     if (res.status === 404) return null;
@@ -246,6 +247,8 @@ export const onedriveProvider = {
           await createFolders(token, path.split('/').filter(Boolean).slice(0, -1));
           start = await graph(token, url, { item });
         }
+        if (replace && start.status === 412)
+          throw new Error('A versão do OneDrive mudou antes do envio. Nenhuma substituição.');
         if (!start.ok) throw await failure('OneDrive recusou o envio', start);
         return start.json();
       },

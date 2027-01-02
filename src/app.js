@@ -1,8 +1,8 @@
 import {
   folderQuality,
   retryFiles,
-  retryRemote,
-  retrySource,
+  retryDecision,
+  retrySourceIssue,
   backupStats,
   backupSummary,
 } from './motionBackup.js';
@@ -17,7 +17,7 @@ import { formatSize, savedQuality, lookupDetails, checkedCopy } from './mediaDet
 import { rules, defaults as policyDefaults, permitted, decide, stamp, Changes } from './backupPolicy.js';
 import { createConflictPolicy } from './conflictPolicy.js';
 import { APP_VERSION, APP_BUILD } from '../changelog.js';
-import { receipt, hasProof, identical, stageJobs, uploadDigest } from './receipt.js';
+import { originalSha1, receipt, hasProof, identical, stageJobs, uploadDigest } from './receipt.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { compressPhoto } from './compress.js';
@@ -1566,18 +1566,16 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
   await checkpoint();
   const signature = backupKey(pair, info, profile);
   const cacheable = info.size > 0 && info.lastModified > 0;
-  if (
-    job.retryFile &&
-    (signature !== job.signature ||
-      specialMode(prefs) !== 'motion' ||
-      !retrySource(job.retryFile, job.record, info, { ...profile, motion: motionProfile(prefs) }) ||
-      (job.upload && job.upload.retryStart !== current.retryStart))
-  ) {
-    log(
-      info.relativePath +
-        ' • Nova tentativa ignorada. A origem, a configuração ou o registro de envio mudou.',
-    );
-    return;
+  if (job.retryFile) {
+    const issue =
+      signature !== job.signature ? 'O arquivo ou a configuração da pasta mudou durante a leitura.' :
+      specialMode(prefs) !== 'motion' ? 'A preservação de movimento foi desativada.' :
+      job.upload && job.upload.retryStart !== current.retryStart ? 'Existe outra sessão de envio pendente.' :
+      retrySourceIssue(job.retryFile, job.record, info, { ...profile, motion: motionProfile(prefs) });
+    if (issue) {
+      log(info.relativePath + ' • ' + issue + ' Nenhuma substituição.');
+      return;
+    }
   }
   if (job.record?.pendingDelete) {
     const record = job.record;
@@ -1839,14 +1837,27 @@ async function syncFile(pair, info, dedup, resolveConflict, index, rule, job) {
     local.original = isVideo
       ? path === pair.remote + '/' + info.relativePath && blob.size === info.size
       : blob === file;
-    const remote = await drive.findUploaded(pair.accountId, path);
+    if (job.retryFile) {
+      step({ stage: 'Confirmando a cópia no OneDrive' });
+      // Keep the local result even if the lookup or conditional upload fails.
+      job.retryResult = info.relativePath + ' • ' + reason + ' • Original ' + mb(file.size) +
+        (local.original ? ' • Sem cópia menor' : ' • Comprimida localmente ' + mb(blob.size));
+    }
+    let remote = await drive.findUploaded(pair.accountId, path);
     await checkpoint();
     if (job.retryFile) {
       const previous = job.record;
-      if (!retryRemote(previous, remote, identity)) {
-        log(info.relativePath + ' • Cópia remota diferente ou não confirmada. Nenhuma substituição.');
+      const byId = await drive.itemById(pair.accountId, previous.id);
+      await checkpoint();
+      const checkSha1 = byId?.file?.hashes?.sha1Hash || remote?.file?.hashes?.sha1Hash;
+      const proof = checkSha1 ? { ...previous, sent1: originalSha1(bytes) } : previous;
+      const decision = retryDecision(proof, remote, identity, byId);
+      if (!decision.ok) {
+        log(job.retryResult + ' • ' + decision.reason + ' Nenhuma substituição.');
         return;
       }
+      remote = decision.item;
+      if (decision.reason) reason += ' • ' + decision.reason;
       if (local.original || local.motionOutcome !== 'motion' || blob.size >= file.size) {
         current.files.push({
           ...job.retryFile,
@@ -2196,6 +2207,12 @@ async function run(pairs, mode = 'manual', batchId, previousProgress, retryStart
         log(`${pair.name}: ${error.message}`);
       }
     }
+    if (retryTargets) {
+      const found = new Set(candidates.map(job => job.retryFile));
+      for (const f of retryTargets.values()) {
+        if (!found.has(f)) log(f.name + ' • Original JPEG do mesmo tamanho não localizado nas pastas elegíveis. Nenhuma substituição.');
+      }
+    }
     if (retryTargets && !candidates.length) {
       current.summary = 'Nova tentativa sem arquivos elegíveis. Confira o histórico e a pasta de origem.';
       current.attention = true;
@@ -2272,7 +2289,7 @@ async function run(pairs, mode = 'manual', batchId, previousProgress, retryStart
         if (background && !cancelled) await watchNetwork(controller);
         if (cancelled || current.interrupted) break;
         total.errors++;
-        log(info.relativePath + ': ' + error.message);
+        log(job.retryResult ? job.retryResult + ' • ' + error.message : info.relativePath + ': ' + error.message);
         // Failure is not a completed check. Retry this file before the remaining queue.
         if (
           background &&

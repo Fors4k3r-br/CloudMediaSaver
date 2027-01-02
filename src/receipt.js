@@ -2,6 +2,8 @@ import { sha1 } from '@noble/hashes/legacy';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
 
+export const originalSha1 = bytes => bytesToHex(sha1(bytes));
+
 export function hasProof(record, item, rule) {
   if (!record || !item || item.deleted || record.id !== item.id || (record.kept && record.kept !== rule))
     return false;

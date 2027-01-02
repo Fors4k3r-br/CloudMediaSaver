@@ -1,8 +1,12 @@
 // Única fonte da versão e do build do aplicativo.
-export const APP_VERSION = '0.4.31';
-export const APP_BUILD = 35;
+export const APP_VERSION = '0.4.32';
+export const APP_BUILD = 36;
 
 export const CHANGELOG = [
+  {version:'0.4.32',build:36,date:'2027-01-01',changes:[
+    'A nova tentativa confere o caminho e o identificador no OneDrive. Uma mudança de versão exige confirmação do hash do original.',
+    'O histórico informa o resultado da compressão local e o motivo do bloqueio quando a substituição não é autorizada.'
+  ]},
   {version:'0.4.31',build:35,date:'2027-01-01',changes:[
     'Os quatro perfis de fotos em movimento mantêm a faixa AAC original, com os mesmos blocos e tempos da câmera.',
     'Configurações e histórico indicam a preservação do áudio. As opções de vídeos avulsos continuam independentes.'

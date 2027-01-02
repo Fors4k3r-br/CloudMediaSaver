@@ -5,10 +5,12 @@ import {
   retryFiles,
   retrySource,
   retryRemote,
+  retryDecision,
+  retrySourceIssue,
   backupStats,
   backupSummary,
 } from '../src/motionBackup.js';
-import { stageJobs } from '../src/receipt.js';
+import { stageJobs, originalSha1 } from '../src/receipt.js';
 const hash = 'a'.repeat(64);
 const profile = { photo: 'balanced', motion: 'economy', video: 'optimized' };
 const fallback = {
@@ -260,3 +262,39 @@ for (const large of [false, true]) {
   assert(!Buffer.from(restoreMotionMovie(video(), video())).includes('soun'));
 }
 console.log('Fotos em movimento com AAC original, tempos, stco/co64, sem áudio e offsets inválidos OK');
+
+const fresh = { ...remote, eTag: 'new' };
+const noHash = { ...fresh, file: { hashes: { quickXorHash: 'x' } } };
+const changed = retryDecision(record, fresh, hash, { ...fresh });
+assert(changed.ok && changed.item.eTag === 'new');
+assert.match(changed.reason, /SHA-256/);
+assert(retryRemote(record, fresh, hash, fresh));
+assert(retryDecision(record, { ...noHash, eTag: 'old' }, hash, { ...noHash, eTag: 'old' }).ok);
+const sent1 = originalSha1(new TextEncoder().encode('abc'));
+assert.equal(sent1, 'a9993e364706816aba3e25717850c26c9cd0d89d');
+const withSha1 = { ...fresh, file: { hashes: { sha1Hash: sent1.toUpperCase() } } };
+assert(retryDecision({ ...record, sent1 }, withSha1, hash, withSha1).ok);
+for (const [path, lookup, expected] of [
+  [null, fresh, /caminho/],
+  [fresh, false, /identificador/],
+  [fresh, null, /removido/],
+  [{ ...fresh, id: 'other' }, fresh, /Outro arquivo/],
+  [fresh, { ...fresh, id: 'other' }, /Identificador/],
+  [fresh, remote, /Versões/],
+  [fresh, { ...fresh, eTag: '' }, /versão atual/],
+  [fresh, { ...fresh, size: 99 }, /Tamanho/],
+  [fresh, noHash, /não confirmou/],
+  [noHash, noHash, /não confirmou/],
+  [fresh, { ...fresh, file: { hashes: { sha256Hash: 'b'.repeat(64) } } }, /SHA-256/],
+  [{ ...fresh, file: { hashes: { sha256Hash: 'bad' } } }, fresh, /SHA-256/],
+  [{ ...fresh, cTag: 'a' }, { ...fresh, cTag: 'b' }, /Versões/],
+  [fresh, { ...fresh, deleted: true }, /removido/],
+  [withSha1, { ...fresh, file: { hashes: { sha256Hash: hash, sha1Hash: '0'.repeat(40) } } }, /SHA-1/],
+]) {
+  const result = retryDecision({ ...record, sent1 }, path, hash, lookup);
+  assert(!result.ok && !result.item);
+  assert.match(result.reason, expected);
+}
+assert.match(retrySourceIssue(fallback, null, info, profile), /Registro/);
+assert.match(retrySourceIssue(fallback, { ...record, pendingDelete: true }, info, profile), /exclusão/);
+console.log('Nova tentativa com versão atual, confirmação por ID, hashes e bloqueios detalhados OK');
